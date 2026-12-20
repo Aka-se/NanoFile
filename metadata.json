@@ -1,0 +1,6 @@
+{
+  "name": "简匣",
+  "description": "面向三星等 Android 手机的极简可视化文件管理器，提供磨砂目录预览、双视图同步浏览、图片/PDF/表格/文本速览及跨应用附件选择。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

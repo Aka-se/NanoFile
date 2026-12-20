@@ -1,0 +1,276 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.BreadcrumbSegment
+import com.example.model.DockViewMode
+import com.example.model.FileNode
+import com.example.model.PickerConfig
+import com.example.ui.theme.LocalFolioColors
+
+/**
+ * Shared spatial orientation header across both Directory and Content views:
+ * - Attachment picker mode banner (when launched from another app)
+ * - Scrollable interactive breadcrumb path
+ * - Active folder title + back + pin
+ * - Quick sibling-folder switcher strip for effortless horizontal directory hopping
+ */
+@Composable
+fun FolioTopHeader(
+    breadcrumbs: List<BreadcrumbSegment>,
+    currentFolderNode: FileNode?,
+    siblingFolders: List<FileNode>,
+    currentFolderId: String,
+    isCurrentPinned: Boolean,
+    canNavigateUp: Boolean,
+    dockViewMode: DockViewMode,
+    pickerConfig: PickerConfig,
+    onNavigateUp: () -> Unit,
+    onBreadcrumbClick: (String) -> Unit,
+    onSiblingClick: (String) -> Unit,
+    onTogglePinCurrent: () -> Unit,
+    onCancelPicker: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val folioColors = LocalFolioColors.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+    ) {
+        // Cross-app attachment picker banner
+        if (pickerConfig.isPickerMode) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AttachFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (pickerConfig.allowMultiple) {
+                            "附件选择模式 · 长按可多选，轻点文件可预览并添加"
+                        } else {
+                            "附件选择模式 · 顺着目录找到文件后轻点即可选择"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onCancelPicker,
+                        modifier = Modifier.testTag("picker_cancel_button")
+                    ) {
+                        Text("取消", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
+        // Scrollable Breadcrumb trail
+        if (breadcrumbs.isNotEmpty()) {
+            val scrollState = rememberScrollState()
+            LaunchedEffect(breadcrumbs.size, currentFolderId) {
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                breadcrumbs.forEachIndexed { idx, segment ->
+                    val isLast = idx == breadcrumbs.lastIndex
+                    Text(
+                        text = segment.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (isLast) MaterialTheme.colorScheme.onBackground else folioColors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isLast) { onBreadcrumbClick(segment.id) }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("breadcrumb_${segment.label}")
+                    )
+                    if (!isLast) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = folioColors.inkMuted.copy(alpha = 0.7f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Main Title Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = if (canNavigateUp) 4.dp else 16.dp, end = 8.dp, top = 0.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (canNavigateUp) {
+                IconButton(
+                    onClick = onNavigateUp,
+                    modifier = Modifier.testTag("header_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回上级目录",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = currentFolderNode?.name ?: "项目工作区",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = currentFolderNode?.folderSummary?.breakdownText()
+                    ?: if (dockViewMode == DockViewMode.DIRECTORY) "目录结构定位" else "文件内容浏览"
+                Text(
+                    text = "${if (dockViewMode == DockViewMode.DIRECTORY) "目录视图" else "内容视图"} · $subtitle",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = folioColors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (canNavigateUp) {
+                IconButton(
+                    onClick = onTogglePinCurrent,
+                    modifier = Modifier.testTag("header_pin_button")
+                ) {
+                    Icon(
+                        imageVector = if (isCurrentPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = if (isCurrentPinned) "取消置顶目录" else "置顶目录",
+                        tint = if (isCurrentPinned) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Sibling folders horizontal quick-switcher strip (eliminates climbing in & out of parent folders)
+        if (siblingFolders.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sibling_folder_strip")
+            ) {
+                items(siblingFolders, key = { it.id }) { sibling ->
+                    val isCurrent = sibling.id == currentFolderId
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onSiblingClick(sibling.id) }
+                            .testTag("sibling_chip_${sibling.name}"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (isCurrent) MaterialTheme.colorScheme.onBackground else folioColors.surfaceSubtle,
+                        border = if (isCurrent) null else BorderStroke(0.8.dp, folioColors.hairline)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrent) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = if (isCurrent) MaterialTheme.colorScheme.background else folioColors.inkMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = sibling.name,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 12.sp
+                                ),
+                                color = if (isCurrent) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = folioColors.hairline
+        )
+    }
+}

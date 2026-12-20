@@ -1,0 +1,499 @@
+package com.example
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.DockViewMode
+import com.example.model.FileNode
+import com.example.model.PickerConfig
+import com.example.ui.components.CreateAndImportSheet
+import com.example.ui.components.CreateFolderDialog
+import com.example.ui.components.CreateNoteDialog
+import com.example.ui.components.DeleteConfirmationDialog
+import com.example.ui.components.DestinationFolderPickerSheet
+import com.example.ui.components.FileDetailsSheet
+import com.example.ui.components.FloatingBottomDock
+import com.example.ui.components.FolioTopHeader
+import com.example.ui.components.NodeActionBottomSheet
+import com.example.ui.components.RenameNodeDialog
+import com.example.ui.screens.ContentView
+import com.example.ui.screens.DirectoryView
+import com.example.ui.screens.FilePreviewOverlay
+import com.example.ui.theme.FolioTheme
+import com.example.viewmodel.FolioViewModel
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: FolioViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+
+        val pickerConfig = parsePickerIntent(intent)
+        viewModel.configurePickerMode(pickerConfig)
+
+        setContent {
+            FolioTheme {
+                FolioApp(
+                    viewModel = viewModel,
+                    onOpenExternal = ::openFileWithExternalApp,
+                    onShareNodes = ::shareNodesWithExternalApp,
+                    onReturnPickedFiles = ::returnPickedAttachments,
+                    onCancelPicker = {
+                        setResult(Activity.RESULT_CANCELED)
+                        finish()
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.configurePickerMode(parsePickerIntent(intent))
+    }
+
+    private fun parsePickerIntent(intent: Intent?): PickerConfig {
+        val action = intent?.action
+        val isPicker = action == Intent.ACTION_GET_CONTENT || action == Intent.ACTION_PICK
+        val allowMultiple = intent?.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) == true
+        val mime = intent?.type ?: "*/*"
+        return PickerConfig(
+            isPickerMode = isPicker,
+            allowMultiple = allowMultiple,
+            mimeTypeFilter = mime
+        )
+    }
+
+    private fun openFileWithExternalApp(node: FileNode): Boolean {
+        val uri = viewModel.repository.getShareableUri(node) ?: return false
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, node.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return try {
+            startActivity(Intent.createChooser(intent, "选择打开方式"))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun shareNodesWithExternalApp(nodes: List<FileNode>): Boolean {
+        val uris = ArrayList<Uri>()
+        nodes.filter { !it.isDirectory }.forEach { node ->
+            viewModel.repository.getShareableUri(node)?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) return false
+
+        val intent = if (uris.size == 1) {
+            val singleNode = nodes.first { !it.isDirectory }
+            Intent(Intent.ACTION_SEND).apply {
+                type = singleNode.mimeType
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        return try {
+            startActivity(Intent.createChooser(intent, "分享文件"))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun returnPickedAttachments(nodes: List<FileNode>) {
+        val fileNodes = nodes.filter { !it.isDirectory }
+        val uris = fileNodes.mapNotNull { viewModel.repository.getShareableUri(it) }
+        if (uris.isEmpty()) return
+
+        val resultIntent = Intent().apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (uris.size == 1) {
+                setDataAndType(uris.first(), fileNodes.first().mimeType)
+            } else {
+                val clip = ClipData.newRawUri("attachments", uris.first())
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+            }
+        }
+        setResult(Activity.RESULT_OK, resultIntent)
+        finish()
+    }
+}
+
+@Composable
+fun FolioApp(
+    viewModel: FolioViewModel,
+    onOpenExternal: (FileNode) -> Boolean,
+    onShareNodes: (List<FileNode>) -> Boolean,
+    onReturnPickedFiles: (List<FileNode>) -> Unit,
+    onCancelPicker: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    var contextMenuNode by remember { mutableStateOf<FileNode?>(null) }
+
+    // Zero-permission SAF folder mount launcher (Samsung internal/SD folders)
+    val mountTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            try {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(treeUri, flags)
+            } catch (_: SecurityException) {
+            }
+            viewModel.registerMountedFolder(treeUri)
+        }
+    }
+
+    // Zero-permission Android Photo Picker launcher
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importExternalUris(uris)
+        }
+    }
+
+    // Zero-permission SAF multi-file import launcher
+    val importFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importExternalUris(uris)
+        }
+    }
+
+    // Show feedback snackbars
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearSnackbar()
+    }
+
+    // System back button hierarchy: Multi-select -> Search -> Navigate Up
+    BackHandler(enabled = state.previewFileIndex == null && (state.isMultiSelecting || state.searchActive || state.canNavigateUp)) {
+        when {
+            state.isMultiSelecting -> viewModel.clearSelection()
+            state.searchActive -> viewModel.toggleSearchActive(false)
+            state.canNavigateUp -> viewModel.navigateUp()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(bottom = 86.dp)
+                )
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding()),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 920.dp)
+                ) {
+                    // Shared spatial header synchronized across both Directory & Content views
+                    FolioTopHeader(
+                        breadcrumbs = state.breadcrumbs,
+                        currentFolderNode = state.currentFolderNode,
+                        siblingFolders = state.siblingFolders,
+                        currentFolderId = state.currentFolderId,
+                        isCurrentPinned = state.isCurrentPinned,
+                        canNavigateUp = state.canNavigateUp,
+                        dockViewMode = state.dockViewMode,
+                        pickerConfig = state.pickerConfig,
+                        onNavigateUp = { viewModel.navigateUp() },
+                        onBreadcrumbClick = { viewModel.navigateToFolder(it) },
+                        onSiblingClick = { viewModel.navigateToFolder(it) },
+                        onTogglePinCurrent = { viewModel.togglePinFolder(state.currentFolderId) },
+                        onCancelPicker = onCancelPicker
+                    )
+
+                    // Synchronized dual-view content area (NO horizontal swipe here — reserved for file preview!)
+                    Crossfade(
+                        targetState = state.dockViewMode,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "dock_view_crossfade",
+                        modifier = Modifier.weight(1f)
+                    ) { mode ->
+                        when (mode) {
+                            DockViewMode.DIRECTORY -> {
+                                DirectoryView(
+                                    treeEntries = state.directoryTree,
+                                    pinnedNodes = state.pinnedNodes,
+                                    recentNodes = state.recentNodes,
+                                    currentSubfolders = state.subfolders,
+                                    mountedFolders = state.mountedFolders,
+                                    currentFolderId = state.currentFolderId,
+                                    pinnedIds = state.pinnedFolderIds,
+                                    onSelectFolder = { id, switchToContent ->
+                                        viewModel.navigateToFolder(id, switchToContent)
+                                    },
+                                    onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
+                                    onMountDeviceFolder = { mountTreeLauncher.launch(null) },
+                                    onUnmountFolder = { viewModel.unmountFolder(it) },
+                                    onFolderLongClick = { contextMenuNode = it }
+                                )
+                            }
+                            DockViewMode.CONTENT -> {
+                                ContentView(
+                                    subfolders = state.subfolders,
+                                    files = state.files,
+                                    countsByCategory = state.allCurrentFilesCountByCategory,
+                                    pinnedIds = state.pinnedFolderIds,
+                                    selectedNodeIds = state.selectedNodeIds,
+                                    layoutMode = state.layoutMode,
+                                    sortOption = state.sortOption,
+                                    categoryFilter = state.categoryFilter,
+                                    searchActive = state.searchActive,
+                                    searchQuery = state.searchQuery,
+                                    searchScope = state.searchScope,
+                                    foldersSectionExpanded = state.foldersSectionExpanded,
+                                    isSearchingOrCrossFolder = state.isSearchingOrCrossFolder,
+                                    onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                                    onToggleSearch = { viewModel.toggleSearchActive(it) },
+                                    onScopeChange = { viewModel.setSearchScope(it) },
+                                    onCategoryChange = { viewModel.setCategoryFilter(it) },
+                                    onSortChange = { viewModel.setSortOption(it) },
+                                    onToggleLayout = { viewModel.toggleLayoutMode() },
+                                    onToggleFoldersExpanded = { viewModel.toggleFoldersSectionExpanded() },
+                                    onFolderClick = { folder ->
+                                        viewModel.navigateToFolder(folder.id, switchToContent = true)
+                                    },
+                                    onFolderLongClick = { folder -> contextMenuNode = folder },
+                                    onFileClick = { file ->
+                                        if (state.isMultiSelecting) {
+                                            viewModel.toggleSelection(file.id)
+                                        } else {
+                                            viewModel.openFilePreview(file)
+                                        }
+                                    },
+                                    onFileLongClick = { file ->
+                                        viewModel.toggleSelection(file.id)
+                                    },
+                                    onFileMoreClick = { file -> contextMenuNode = file },
+                                    onOpenCreateSheet = { viewModel.setShowCreateSheet(true) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Floating Translucent Capsule Bottom Dock (Samsung one-handed reach)
+                FloatingBottomDock(
+                    activeMode = state.dockViewMode,
+                    searchActive = state.searchActive,
+                    selectedCount = state.selectedNodeIds.size,
+                    isPickerMode = state.pickerConfig.isPickerMode,
+                    onSelectMode = { viewModel.setDockViewMode(it) },
+                    onToggleSearch = { viewModel.toggleSearchActive() },
+                    onOpenCreate = { viewModel.setShowCreateSheet(true) },
+                    onClearSelection = { viewModel.clearSelection() },
+                    onShareSelected = {
+                        val selected = viewModel.getSelectedNodes()
+                        onShareNodes(selected)
+                        viewModel.clearSelection()
+                    },
+                    onMoveSelected = {
+                        viewModel.openTransferPicker(viewModel.getSelectedNodes(), isMove = true)
+                    },
+                    onCopySelected = {
+                        viewModel.openTransferPicker(viewModel.getSelectedNodes(), isMove = false)
+                    },
+                    onDeleteSelected = {
+                        viewModel.openDeleteConfirmation(viewModel.getSelectedNodes())
+                    },
+                    onConfirmPickerSelection = {
+                        onReturnPickedFiles(viewModel.getSelectedNodes())
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+        }
+
+        // Full-Screen Swipeable Adjacent File Preview Overlay
+        val previewIdx = state.previewFileIndex
+        if (previewIdx != null && state.files.isNotEmpty()) {
+            FilePreviewOverlay(
+                files = state.files,
+                initialIndex = previewIdx,
+                repository = viewModel.repository,
+                pickerConfig = state.pickerConfig,
+                onPageChanged = { viewModel.updatePreviewIndex(it) },
+                onClose = { viewModel.closeFilePreview() },
+                onOpenWithExternal = { file -> onOpenExternal(file) },
+                onShare = { file -> onShareNodes(listOf(file)) },
+                onDetails = { file -> viewModel.openDetails(file) },
+                onRename = { file -> viewModel.openRenameDialog(file) },
+                onMove = { file -> viewModel.openTransferPicker(listOf(file), isMove = true) },
+                onCopy = { file -> viewModel.openTransferPicker(listOf(file), isMove = false) },
+                onDelete = { file -> viewModel.openDeleteConfirmation(listOf(file)) },
+                onSaveText = { file, text -> viewModel.saveEditedText(file, text) },
+                onPickAttachment = { file -> onReturnPickedFiles(listOf(file)) }
+            )
+        }
+
+        // Context Menu Bottom Sheet
+        contextMenuNode?.let { node ->
+            NodeActionBottomSheet(
+                node = node,
+                isPinned = node.id in state.pinnedFolderIds,
+                isPickerMode = state.pickerConfig.isPickerMode,
+                onDismiss = { contextMenuNode = null },
+                onPickAttachment = { onReturnPickedFiles(listOf(node)) },
+                onOpenExternal = { onOpenExternal(node) },
+                onShare = { onShareNodes(listOf(node)) },
+                onTogglePin = { viewModel.togglePinFolder(node.id) },
+                onDetails = { viewModel.openDetails(node) },
+                onRename = { viewModel.openRenameDialog(node) },
+                onMove = { viewModel.openTransferPicker(listOf(node), isMove = true) },
+                onCopy = { viewModel.openTransferPicker(listOf(node), isMove = false) },
+                onDelete = { viewModel.openDeleteConfirmation(listOf(node)) }
+            )
+        }
+
+        // Create / Import / Mount Bottom Sheet
+        if (state.showCreateSheet) {
+            CreateAndImportSheet(
+                currentFolderName = state.currentFolderNode?.name ?: "项目工作区",
+                onDismiss = { viewModel.setShowCreateSheet(false) },
+                onCreateFolder = { viewModel.setShowCreateFolderDialog(true) },
+                onCreateNote = { viewModel.setShowCreateNoteDialog(true) },
+                onImportPhotos = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onImportFiles = {
+                    importFilesLauncher.launch(arrayOf("*/*"))
+                },
+                onMountDeviceFolder = {
+                    mountTreeLauncher.launch(null)
+                }
+            )
+        }
+
+        // File Details Sheet
+        state.detailsTargetNode?.let { detailNode ->
+            FileDetailsSheet(
+                node = detailNode,
+                meta = state.detailsMeta,
+                onDismiss = { viewModel.closeDetails() }
+            )
+        }
+
+        // Move / Copy Destination Folder Picker Sheet
+        if (state.transferTargetNodes.isNotEmpty()) {
+            val actionWord = if (state.transferIsMove) "移动" else "复制"
+            DestinationFolderPickerSheet(
+                title = "选择要${actionWord}到的目标目录",
+                destinations = state.destinationFolders,
+                onDismiss = { viewModel.closeTransferPicker() },
+                onSelectDestination = { destId -> viewModel.executeTransfer(destId) }
+            )
+        }
+
+        // Rename Dialog
+        state.renameTargetNode?.let { target ->
+            RenameNodeDialog(
+                node = target,
+                onDismiss = { viewModel.closeRenameDialog() },
+                onConfirm = { newName -> viewModel.confirmRename(newName) }
+            )
+        }
+
+        // Create Folder Dialog
+        if (state.showCreateFolderDialog) {
+            CreateFolderDialog(
+                onDismiss = { viewModel.setShowCreateFolderDialog(false) },
+                onConfirm = { folderName -> viewModel.createNewFolder(folderName) }
+            )
+        }
+
+        // Create Note Dialog
+        if (state.showCreateNoteDialog) {
+            CreateNoteDialog(
+                onDismiss = { viewModel.setShowCreateNoteDialog(false) },
+                onConfirm = { name, body -> viewModel.createNewNote(name, body) }
+            )
+        }
+
+        // Delete Confirmation Dialog
+        if (state.deleteTargetNodes.isNotEmpty()) {
+            DeleteConfirmationDialog(
+                targets = state.deleteTargetNodes,
+                onDismiss = { viewModel.closeDeleteConfirmation() },
+                onConfirm = { viewModel.confirmDelete() }
+            )
+        }
+    }
+}

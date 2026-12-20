@@ -1,0 +1,795 @@
+package com.example.ui.screens
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.data.FileRepository
+import com.example.data.ThumbnailCache
+import com.example.model.FileCategory
+import com.example.model.FileFormatting
+import com.example.model.FileNode
+import com.example.model.PickerConfig
+import com.example.ui.theme.FolioDangerRed
+import com.example.ui.theme.FolioMonoFamily
+import com.example.ui.theme.FolioTableSoft
+import com.example.ui.theme.FolioTableTint
+import com.example.ui.theme.LocalFolioColors
+import java.io.File
+
+/**
+ * Full-screen minimalist file previewer supporting left/right HorizontalPager swiping
+ * across adjacent files in the current list, with dedicated renderers for Image, PDF,
+ * CSV/Table, and Text/Markdown (including inline quick-edit).
+ */
+@Composable
+fun FilePreviewOverlay(
+    files: List<FileNode>,
+    initialIndex: Int,
+    repository: FileRepository,
+    pickerConfig: PickerConfig,
+    onPageChanged: (Int) -> Unit,
+    onClose: () -> Unit,
+    onOpenWithExternal: (FileNode) -> Unit,
+    onShare: (FileNode) -> Unit,
+    onDetails: (FileNode) -> Unit,
+    onRename: (FileNode) -> Unit,
+    onMove: (FileNode) -> Unit,
+    onCopy: (FileNode) -> Unit,
+    onDelete: (FileNode) -> Unit,
+    onSaveText: (FileNode, String) -> Unit,
+    onPickAttachment: (FileNode) -> Unit
+) {
+    BackHandler(onBack = onClose)
+
+    if (files.isEmpty()) {
+        onClose()
+        return
+    }
+
+    val safeInitial = initialIndex.coerceIn(0, files.lastIndex)
+    val pagerState = rememberPagerState(initialPage = safeInitial) { files.size }
+
+    LaunchedEffect(pagerState.currentPage) {
+        onPageChanged(pagerState.currentPage)
+    }
+
+    val currentFile = files[pagerState.currentPage.coerceIn(0, files.lastIndex)]
+    val folioColors = LocalFolioColors.current
+    var overflowExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("file_preview_overlay"),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Minimalist Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("preview_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "关闭预览",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = currentFile.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${files.size} · ${FileFormatting.formatSize(currentFile.sizeBytes)} · ${FileFormatting.formatShortDate(currentFile.lastModified)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = folioColors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { overflowExpanded = true },
+                        modifier = Modifier.testTag("preview_more_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "更多文件操作",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = overflowExpanded,
+                        onDismissRequest = { overflowExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("重命名") },
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                overflowExpanded = false
+                                onRename(currentFile)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("移动到…") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                overflowExpanded = false
+                                onMove(currentFile)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("复制到…") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                overflowExpanded = false
+                                onCopy(currentFile)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("查看详情") },
+                            leadingIcon = { Icon(Icons.Rounded.Info, null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                overflowExpanded = false
+                                onDetails(currentFile)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除", color = FolioDangerRed) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = FolioDangerRed, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                overflowExpanded = false
+                                onDelete(currentFile)
+                            }
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.75.dp, color = folioColors.hairline)
+
+            // HorizontalPager: Left/Right swipe smoothly previews adjacent files!
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("preview_horizontal_pager"),
+                beyondViewportPageCount = 1
+            ) { pageIdx ->
+                val node = files[pageIdx]
+                when (node.category) {
+                    FileCategory.IMAGE -> ImageFilePreview(file = node)
+                    FileCategory.PDF -> PdfFilePreview(file = node)
+                    FileCategory.TABLE -> TableFilePreview(file = node, repository = repository)
+                    FileCategory.TEXT -> TextFilePreview(
+                        file = node,
+                        repository = repository,
+                        onSave = { updated -> onSaveText(node, updated) }
+                    )
+                    else -> UnsupportedFilePreview(
+                        file = node,
+                        onOpenExternal = { onOpenWithExternal(node) }
+                    )
+                }
+            }
+
+            // Bottom Floating Action Bar (respecting navigationBarsPadding)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    modifier = Modifier.shadow(10.dp, RoundedCornerShape(28.dp)),
+                    shape = RoundedCornerShape(28.dp),
+                    color = folioColors.dockBackground,
+                    border = BorderStroke(1.dp, folioColors.hairlineStrong.copy(alpha = 0.75f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (pickerConfig.isPickerMode) {
+                            IconButton(onClick = { onDetails(currentFile) }) {
+                                Icon(Icons.Rounded.Info, contentDescription = "文件详情", modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Button(
+                                onClick = { onPickAttachment(currentFile) },
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier.testTag("preview_pick_attachment_button")
+                            ) {
+                                Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("选作附件")
+                            }
+                        } else {
+                            PreviewActionChip(
+                                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                label = "打开",
+                                onClick = { onOpenWithExternal(currentFile) },
+                                tag = "preview_open_external"
+                            )
+                            PreviewActionChip(
+                                icon = Icons.Rounded.Share,
+                                label = "分享",
+                                onClick = { onShare(currentFile) },
+                                tag = "preview_share"
+                            )
+                            PreviewActionChip(
+                                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                label = "移动",
+                                onClick = { onMove(currentFile) },
+                                tag = "preview_move"
+                            )
+                            PreviewActionChip(
+                                icon = Icons.Rounded.Info,
+                                label = "详情",
+                                onClick = { onDetails(currentFile) },
+                                tag = "preview_details"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tag: String
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.testTag(tag),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun ImageFilePreview(file: FileNode) {
+    val context = LocalContext.current
+    var scale by remember(file.id) { mutableFloatStateOf(1f) }
+    var offset by remember(file.id) { mutableStateOf(Offset.Zero) }
+
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+        scale = nextScale
+        offset = if (nextScale > 1.02f) offset + panChange else Offset.Zero
+    }
+
+    val modelData: Any? = file.localPath?.let { File(it) } ?: file.contentUri
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LocalFolioColors.current.surfaceSubtle)
+            .pointerInput(file.id) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.1f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.4f
+                        }
+                    }
+                )
+            }
+            .then(
+                if (scale > 1.02f) Modifier.transformable(transformState) else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(modelData)
+                .crossfade(true)
+                .build(),
+            contentDescription = file.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp)
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y
+                )
+        )
+
+        if (scale > 1.05f) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.65f)
+            ) {
+                Text(
+                    text = "${String.format("%.1f", scale)}× · 双击还原",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfFilePreview(file: FileNode) {
+    val context = LocalContext.current
+    val folioColors = LocalFolioColors.current
+    var pageCount by remember(file.id) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(file.id) {
+        pageCount = ThumbnailCache.getPdfPageCount(context, file.localPath, file.contentUri)
+    }
+
+    when {
+        pageCount < 0 -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+            }
+        }
+        pageCount == 0 -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("无法解析此 PDF 文档", color = folioColors.inkMuted)
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(folioColors.surfaceSubtle),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(pageCount) { pageIdx ->
+                    PdfRenderedPageCard(
+                        file = file,
+                        pageIndex = pageIdx,
+                        totalPages = pageCount
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfRenderedPageCard(
+    file: FileNode,
+    pageIndex: Int,
+    totalPages: Int
+) {
+    val context = LocalContext.current
+    val folioColors = LocalFolioColors.current
+    var bitmap by remember(file.id, pageIndex) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(file.id, pageIndex) {
+        bitmap = ThumbnailCache.loadPdfPageBitmap(
+            context = context,
+            localPath = file.localPath,
+            contentUri = file.contentUri,
+            pageIndex = pageIndex,
+            targetWidthPx = 1080
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(3.dp, RoundedCornerShape(12.dp)),
+            shape = RoundedCornerShape(12.dp),
+            color = Color.White,
+            border = BorderStroke(0.75.dp, folioColors.hairline)
+        ) {
+            if (bitmap != null) {
+                val ratio = bitmap!!.width.toFloat() / bitmap!!.height.coerceAtLeast(1).toFloat()
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = "${file.name} 第 ${pageIndex + 1} 页",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(ratio.coerceIn(0.45f, 2.2f))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                }
+            }
+        }
+        Text(
+            text = "第 ${pageIndex + 1} / $totalPages 页",
+            style = MaterialTheme.typography.labelSmall,
+            color = folioColors.inkMuted,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+    }
+}
+
+@Composable
+private fun TableFilePreview(
+    file: FileNode,
+    repository: FileRepository
+) {
+    val folioColors = LocalFolioColors.current
+    var rows by remember(file.id) { mutableStateOf<List<List<String>>?>(null) }
+
+    LaunchedEffect(file.id) {
+        rows = repository.readCsvRows(file)
+    }
+
+    val loadedRows = rows
+    if (loadedRows == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+        }
+        return
+    }
+
+    if (loadedRows.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("表格内容为空", color = folioColors.inkMuted)
+        }
+        return
+    }
+
+    val colCount = loadedRows.maxOfOrNull { it.size } ?: 1
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(folioColors.surfaceSubtle)
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "表格直览 · ${loadedRows.size} 行 × $colCount 列",
+                style = MaterialTheme.typography.labelMedium,
+                color = FolioTableTint
+            )
+            Text(
+                text = "可横向滑动查看完整列",
+                style = MaterialTheme.typography.labelSmall,
+                color = folioColors.inkMuted
+            )
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, folioColors.hairline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(vScroll)
+                    .horizontalScroll(hScroll)
+            ) {
+                loadedRows.forEachIndexed { rIdx, row ->
+                    val isHeader = rIdx == 0
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                when {
+                                    isHeader -> FolioTableSoft
+                                    rIdx % 2 == 0 -> folioColors.surfaceSubtle.copy(alpha = 0.55f)
+                                    else -> MaterialTheme.colorScheme.surface
+                                }
+                            )
+                            .border(0.4.dp, folioColors.hairline.copy(alpha = 0.6f))
+                    ) {
+                        for (c in 0 until colCount) {
+                            val cellText = row.getOrNull(c) ?: ""
+                            Box(
+                                modifier = Modifier
+                                    .width(if (c == 0) 96.dp else 132.dp)
+                                    .padding(horizontal = 12.dp, vertical = 11.dp)
+                            ) {
+                                Text(
+                                    text = cellText,
+                                    style = if (isHeader) {
+                                        MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    } else {
+                                        MaterialTheme.typography.bodySmall.copy(fontFamily = FolioMonoFamily)
+                                    },
+                                    color = if (isHeader) FolioTableTint else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextFilePreview(
+    file: FileNode,
+    repository: FileRepository,
+    onSave: (String) -> Unit
+) {
+    val folioColors = LocalFolioColors.current
+    var textContent by remember(file.id) { mutableStateOf<String?>(null) }
+    var isEditing by remember(file.id) { mutableStateOf(false) }
+    var draftText by remember(file.id) { mutableStateOf("") }
+
+    LaunchedEffect(file.id) {
+        val loaded = repository.readTextContent(file)
+        textContent = loaded
+        draftText = loaded
+    }
+
+    val loaded = textContent
+    if (loaded == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(folioColors.surfaceSubtle)
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "文本直览 · ${loaded.lines().size} 行",
+                style = MaterialTheme.typography.labelMedium,
+                color = folioColors.inkMuted
+            )
+            if (isEditing) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        draftText = loaded
+                        isEditing = false
+                    }) {
+                        Text("取消")
+                    }
+                    Button(
+                        onClick = {
+                            onSave(draftText)
+                            textContent = draftText
+                            isEditing = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("保存")
+                    }
+                }
+            } else {
+                TextButton(onClick = { isEditing = true }) {
+                    Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("编辑")
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, folioColors.hairline)
+        ) {
+            if (isEditing) {
+                OutlinedTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp)
+                )
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = loaded.ifBlank { "（空文档）" },
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnsupportedFilePreview(
+    file: FileNode,
+    onOpenExternal: () -> Unit
+) {
+    val folioColors = LocalFolioColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(folioColors.surfaceSubtle),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.InsertDriveFile,
+                contentDescription = null,
+                tint = folioColors.inkMuted,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = file.name,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "该格式暂不支持内置直览，可用系统其他应用打开",
+            style = MaterialTheme.typography.bodySmall,
+            color = folioColors.inkMuted
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(onClick = onOpenExternal) {
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("用其他应用打开")
+        }
+    }
+}

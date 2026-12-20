@@ -20,11 +20,13 @@ import com.example.model.MountedFolder
 import com.example.model.PickerConfig
 import com.example.model.SearchScope
 import com.example.model.SortOption
+import com.example.model.StorageShortcut
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -33,6 +35,8 @@ import java.util.Locale
 
 data class FolioUiState(
     val isLoading: Boolean = true,
+    val hasAllFilesAccess: Boolean = false,
+    val deviceShortcuts: List<StorageShortcut> = emptyList(),
     val currentFolderId: String = "",
     val currentFolderNode: FileNode? = null,
     val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
@@ -86,19 +90,22 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<FolioUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var treeJob: Job? = null
 
     init {
         viewModelScope.launch {
             val defaultPins = WorkspaceSeeder.ensureSeeded(getApplication())
             prefs.setDefaultPinsIfUnset(defaultPins)
 
+            val hasAllAccess = repository.hasAllFilesAccess()
+            val shortcuts = repository.getDeviceStorageShortcuts()
             val initialMounted = prefs.mountedFolders.first()
             val initialSort = prefs.sortOption.first()
             val initialLayout = prefs.layoutMode.first()
             val initialPins = prefs.pinnedFolderIds.first()
+            val initialRecents = prefs.recentFolderIds.first()
             val savedLocation = prefs.lastLocationId.first()
 
-            // Start inside the first featured project ("01_静安艺术馆") on first run so the user immediately sees mixed folders + files + siblings!
             val featuredProject = File(repository.workspaceRootFile, "01_静安艺术馆")
             val defaultStartId = if (featuredProject.exists()) {
                 FileRepository.localId(featuredProject)
@@ -106,7 +113,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 repository.workspaceRootId
             }
 
-            val startId = if (savedLocation != null && repository.getNodeById(savedLocation, initialMounted) != null) {
+            val startId = if (savedLocation != null && repository.getNodeById(savedLocation, initialMounted, includeSummary = false) != null) {
                 savedLocation
             } else {
                 defaultStartId
@@ -115,11 +122,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val initialExpanded = buildSet {
                 add(repository.workspaceRootId)
                 add(startId)
+                if (hasAllAccess) add(repository.deviceStorageRootId)
                 if (featuredProject.exists()) add(FileRepository.localId(featuredProject))
             }
 
             _uiState.update {
                 it.copy(
+                    hasAllFilesAccess = hasAllAccess,
+                    deviceShortcuts = shortcuts,
                     currentFolderId = startId,
                     mountedFolders = initialMounted,
                     pinnedFolderIds = initialPins,
@@ -128,39 +138,65 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     expandedTreeIds = initialExpanded
                 )
             }
+            refreshPinnedAndRecent(initialPins, initialRecents, initialMounted)
             refreshCurrentLocation()
 
-            // Observe reactive preferences
-            combine(
-                prefs.mountedFolders,
-                prefs.pinnedFolderIds,
-                prefs.recentFolderIds,
-                prefs.sortOption,
-                prefs.layoutMode
-            ) { mounted, pins, recents, sort, layout ->
-                PrefsSnapshot(mounted, pins, recents, sort, layout)
-            }.collect { snap ->
-                _uiState.update {
-                    it.copy(
-                        mountedFolders = snap.mounted,
-                        pinnedFolderIds = snap.pins,
-                        sortOption = snap.sort,
-                        layoutMode = snap.layout
-                    )
-                }
-                refreshPinnedAndRecent(snap.pins, snap.recents, snap.mounted)
-                refreshCurrentLocation()
+            // Observe ONLY preferences that actually change sort/layout/mounts/pins (never trigger full reload on recentIds!)
+            launch {
+                combine(
+                    prefs.mountedFolders,
+                    prefs.sortOption,
+                    prefs.layoutMode
+                ) { mounted, sort, layout -> Triple(mounted, sort, layout) }
+                    .distinctUntilChanged()
+                    .collect { (mounted, sort, layout) ->
+                        val prev = _uiState.value
+                        val changed = prev.mountedFolders != mounted || prev.sortOption != sort || prev.layoutMode != layout
+                        if (changed) {
+                            _uiState.update {
+                                it.copy(mountedFolders = mounted, sortOption = sort, layoutMode = layout)
+                            }
+                            refreshCurrentLocation()
+                        }
+                    }
+            }
+
+            launch {
+                combine(
+                    prefs.pinnedFolderIds,
+                    prefs.recentFolderIds,
+                    prefs.mountedFolders
+                ) { pins, recents, mounted -> Triple(pins, recents, mounted) }
+                    .distinctUntilChanged()
+                    .collect { (pins, recents, mounted) ->
+                        _uiState.update { it.copy(pinnedFolderIds = pins) }
+                        refreshPinnedAndRecent(pins, recents, mounted)
+                    }
             }
         }
     }
 
-    private data class PrefsSnapshot(
-        val mounted: List<MountedFolder>,
-        val pins: Set<String>,
-        val recents: List<String>,
-        val sort: SortOption,
-        val layout: LayoutMode
-    )
+    fun refreshStoragePermissionState() {
+        val granted = repository.hasAllFilesAccess()
+        val shortcuts = repository.getDeviceStorageShortcuts()
+        val prev = _uiState.value.hasAllFilesAccess
+        if (granted != prev || shortcuts != _uiState.value.deviceShortcuts) {
+            _uiState.update {
+                it.copy(
+                    hasAllFilesAccess = granted,
+                    deviceShortcuts = shortcuts,
+                    expandedTreeIds = if (granted) it.expandedTreeIds + repository.deviceStorageRootId else it.expandedTreeIds
+                )
+            }
+            if (granted && !prev) {
+                showMessage("已开启本机全盘访问，可直接浏览手机所有文件夹")
+            }
+            refreshCurrentLocation()
+            if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
+                refreshDirectoryTreeOnly()
+            }
+        }
+    }
 
     fun configurePickerMode(config: PickerConfig) {
         _uiState.update { state ->
@@ -181,20 +217,28 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDockViewMode(mode: DockViewMode) {
         _uiState.update { it.copy(dockViewMode = mode) }
+        if (mode == DockViewMode.DIRECTORY) {
+            refreshDirectoryTreeOnly()
+        }
     }
 
     fun navigateToFolder(folderId: String, switchToContent: Boolean = false) {
+        val state = _uiState.value
+        val nextMode = if (switchToContent) DockViewMode.CONTENT else state.dockViewMode
+        _uiState.update {
+            it.copy(
+                currentFolderId = folderId,
+                selectedNodeIds = emptySet(),
+                previewFileIndex = null,
+                dockViewMode = nextMode
+            )
+        }
         viewModelScope.launch {
-            val state = _uiState.value
-            val breadcrumbs = repository.getBreadcrumbs(folderId, state.mountedFolders)
-            val expandedWithAncestors = state.expandedTreeIds + breadcrumbs.map { it.id } + folderId
+            val breadcrumbs = repository.getBreadcrumbs(folderId, _uiState.value.mountedFolders)
             _uiState.update {
                 it.copy(
-                    currentFolderId = folderId,
-                    expandedTreeIds = expandedWithAncestors,
-                    selectedNodeIds = emptySet(),
-                    previewFileIndex = null,
-                    dockViewMode = if (switchToContent) DockViewMode.CONTENT else it.dockViewMode
+                    breadcrumbs = breadcrumbs,
+                    expandedTreeIds = it.expandedTreeIds + breadcrumbs.map { b -> b.id } + folderId
                 )
             }
             prefs.recordRecentFolder(folderId)
@@ -254,14 +298,23 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSortOption(option: SortOption) {
+        // Immediately re-sort in memory for zero-latency UI response, then persist
+        _uiState.update { state ->
+            state.copy(
+                sortOption = option,
+                subfolders = sortNodes(state.subfolders, option),
+                files = sortNodes(state.files, option)
+            )
+        }
         viewModelScope.launch {
             prefs.setSortOption(option)
         }
     }
 
     fun toggleLayoutMode() {
+        val next = if (_uiState.value.layoutMode == LayoutMode.GRID) LayoutMode.LIST else LayoutMode.GRID
+        _uiState.update { it.copy(layoutMode = next) }
         viewModelScope.launch {
-            val next = if (_uiState.value.layoutMode == LayoutMode.GRID) LayoutMode.LIST else LayoutMode.GRID
             prefs.setLayoutMode(next)
         }
     }
@@ -531,15 +584,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         mounted: List<MountedFolder>
     ) {
         viewModelScope.launch {
-            val pinNodes = pins.mapNotNull { repository.getNodeById(it, mounted) }
+            val pinNodes = pins.mapNotNull { repository.getNodeById(it, mounted, includeSummary = true) }
                 .sortedBy { it.name.lowercase(Locale.ROOT) }
-            val recentNodes = recents.mapNotNull { repository.getNodeById(it, mounted) }.take(6)
+            val recentNodes = recents.mapNotNull { repository.getNodeById(it, mounted, includeSummary = false) }.take(6)
             _uiState.update { it.copy(pinnedNodes = pinNodes, recentNodes = recentNodes) }
         }
     }
 
     private fun refreshDirectoryTreeOnly() {
-        viewModelScope.launch {
+        treeJob?.cancel()
+        treeJob = viewModelScope.launch {
             val state = _uiState.value
             val tree = repository.buildDirectoryTree(
                 expandedIds = state.expandedTreeIds,
@@ -557,15 +611,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val state = _uiState.value
             if (state.currentFolderId.isBlank()) return@launch
 
-            val currentNode = repository.getNodeById(state.currentFolderId, state.mountedFolders)
+            val currentNode = repository.getNodeById(state.currentFolderId, state.mountedFolders, includeSummary = false)
             val breadcrumbs = repository.getBreadcrumbs(state.currentFolderId, state.mountedFolders)
             val siblings = repository.listSiblingFolders(state.currentFolderId, state.mountedFolders)
-            val tree = repository.buildDirectoryTree(
-                expandedIds = state.expandedTreeIds,
-                currentFolderId = state.currentFolderId,
-                pinnedIds = state.pinnedFolderIds,
-                mountedFolders = state.mountedFolders
-            )
 
             val isScopedSearchOrFilter = (state.searchActive && state.searchQuery.isNotBlank()) ||
                 (state.searchScope != SearchScope.CURRENT_FOLDER && state.categoryFilter != FileCategory.ALL)
@@ -579,7 +627,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     mountedFolders = state.mountedFolders
                 )
             } else {
-                repository.listChildren(state.currentFolderId, state.mountedFolders)
+                repository.listChildren(state.currentFolderId, state.mountedFolders, includeSubfolderSummary = true)
             }
 
             val allFilesUnfiltered = rawNodes.filter { !it.isDirectory }
@@ -614,9 +662,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     siblingFolders = siblings,
                     subfolders = sortedFolders,
                     files = sortedFiles,
-                    allCurrentFilesCountByCategory = countsByCategory,
-                    directoryTree = tree
+                    allCurrentFilesCountByCategory = countsByCategory
                 )
+            }
+
+            // Build directory tree ONLY when user is in Directory view!
+            if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
+                refreshDirectoryTreeOnly()
             }
         }
     }

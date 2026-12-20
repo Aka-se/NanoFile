@@ -1,8 +1,13 @@
 package com.example.data
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.example.model.BreadcrumbSegment
@@ -15,18 +20,22 @@ import com.example.model.FolderPeekItem
 import com.example.model.FolderSummary
 import com.example.model.MountedFolder
 import com.example.model.SearchScope
+import com.example.model.StorageShortcut
 import com.example.model.StorageSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class FileRepository(private val context: Context) {
 
     companion object {
         private const val LOCAL_PREFIX = "local:"
         private const val SAF_PREFIX = "saf:"
+        private const val MAX_PEEK_SCAN_ENTRIES = 60
+        private const val MAX_SEARCH_RESULTS = 150
 
         fun localId(file: File): String = "$LOCAL_PREFIX${file.absolutePath}"
         fun safId(uri: Uri): String = "$SAF_PREFIX$uri"
@@ -36,134 +45,246 @@ class FileRepository(private val context: Context) {
         fun uriFromSafId(id: String): Uri = Uri.parse(id.removePrefix(SAF_PREFIX))
     }
 
+    // Fast in-memory caches keyed by path + lastModified to eliminate repetitive disk I/O
+    private val summaryCache = ConcurrentHashMap<String, FolderSummary>()
+    private val snippetCache = ConcurrentHashMap<String, String>()
+    private val tablePreviewCache = ConcurrentHashMap<String, List<List<String>>>()
+
     val workspaceRootFile: File
         get() = WorkspaceSeeder.workspaceRoot(context)
 
     val workspaceRootId: String
         get() = localId(workspaceRootFile)
 
-    suspend fun getNodeById(id: String, mountedFolders: List<MountedFolder>): FileNode? =
-        withContext(Dispatchers.IO) {
-            if (isLocalId(id)) {
-                val file = File(pathFromLocalId(id))
-                if (!file.exists()) return@withContext null
-                fileToNode(file, includeSummary = file.isDirectory)
-            } else if (isSafId(id)) {
-                val uri = uriFromSafId(id)
-                val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext null
-                documentToNode(doc, mountedFolders, includeSummary = doc.isDirectory)
-            } else {
-                null
-            }
-        }
+    val deviceStorageRootFile: File
+        get() = Environment.getExternalStorageDirectory()
 
-    suspend fun listChildren(folderId: String, mountedFolders: List<MountedFolder>): List<FileNode> =
-        withContext(Dispatchers.IO) {
-            if (isLocalId(folderId)) {
-                val dir = File(pathFromLocalId(folderId))
-                if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
-                dir.listFiles()
-                    ?.filter { !it.name.startsWith(".") }
-                    ?.map { file -> fileToNode(file, includeSummary = file.isDirectory) }
-                    ?: emptyList()
-            } else if (isSafId(folderId)) {
-                val uri = uriFromSafId(folderId)
-                val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList()
-                if (!doc.isDirectory) return@withContext emptyList()
-                doc.listFiles()
-                    .filter { !(it.name ?: "").startsWith(".") }
-                    .map { child -> documentToNode(child, mountedFolders, includeSummary = child.isDirectory) }
-            } else {
-                emptyList()
-            }
-        }
+    val deviceStorageRootId: String
+        get() = localId(deviceStorageRootFile)
 
-    suspend fun listSiblingFolders(folderId: String, mountedFolders: List<MountedFolder>): List<FileNode> =
-        withContext(Dispatchers.IO) {
-            if (isLocalId(folderId)) {
-                val dir = File(pathFromLocalId(folderId))
-                val rootPath = workspaceRootFile.canonicalPath
-                if (dir.canonicalPath == rootPath) {
-                    // At workspace root: siblings are top-level workspace projects + mounted folders
-                    val mountedNodes = mountedFolders.mapNotNull { mount ->
-                        val doc = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString))
-                        doc?.takeIf { it.exists() }?.let { documentToNode(it, mountedFolders, includeSummary = false, overrideName = mount.displayName) }
-                    }
-                    val rootNode = fileToNode(workspaceRootFile, includeSummary = false)
-                    return@withContext listOf(rootNode) + mountedNodes
-                }
-                val parent = dir.parentFile ?: return@withContext emptyList()
-                parent.listFiles()
-                    ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                    ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-                    ?.map { fileToNode(it, includeSummary = true) }
-                    ?: emptyList()
-            } else if (isSafId(folderId)) {
-                val uri = uriFromSafId(folderId)
-                val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList()
-                val parent = doc.parentFile
-                if (parent == null) {
-                    val mountedNodes = mountedFolders.mapNotNull { mount ->
-                        val tree = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString))
-                        tree?.takeIf { it.exists() }?.let { documentToNode(it, mountedFolders, includeSummary = false, overrideName = mount.displayName) }
-                    }
-                    return@withContext listOf(fileToNode(workspaceRootFile, includeSummary = false)) + mountedNodes
-                }
-                parent.listFiles()
-                    .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
-                    .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
-                    .map { documentToNode(it, mountedFolders, includeSummary = true) }
-            } else {
-                emptyList()
-            }
+    fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         }
+    }
 
-    suspend fun getBreadcrumbs(folderId: String, mountedFolders: List<MountedFolder>): List<BreadcrumbSegment> =
-        withContext(Dispatchers.IO) {
-            if (isLocalId(folderId)) {
-                val rootCanonical = workspaceRootFile.canonicalPath
-                var current: File? = File(pathFromLocalId(folderId))
-                val segments = mutableListOf<BreadcrumbSegment>()
-                while (current != null) {
-                    val canonical = current.canonicalPath
-                    val isRoot = canonical == rootCanonical
-                    segments.add(
-                        BreadcrumbSegment(
-                            id = localId(current),
-                            label = if (isRoot) "项目工作区" else current.name,
-                            source = StorageSource.WORKSPACE,
-                            localPath = current.absolutePath
-                        )
+    fun getDeviceStorageShortcuts(): List<StorageShortcut> {
+        if (!hasAllFilesAccess()) return emptyList()
+        val root = deviceStorageRootFile
+        if (!root.exists() || !root.canRead()) return emptyList()
+
+        val list = mutableListOf(
+            StorageShortcut(
+                id = localId(root),
+                title = "内部存储",
+                subtitle = "全部本机文件夹",
+                path = root.absolutePath
+            )
+        )
+        val wellKnown = listOf(
+            "Download" to ("下载" to "浏览器与接收文件"),
+            "Documents" to ("文档" to "本机文档与资料"),
+            "DCIM" to ("相册 DCIM" to "相机与截屏图片"),
+            "Pictures" to ("图片" to "保存与导出图片")
+        )
+        for ((dirName, labels) in wellKnown) {
+            val dir = File(root, dirName)
+            if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                list.add(
+                    StorageShortcut(
+                        id = localId(dir),
+                        title = labels.first,
+                        subtitle = labels.second,
+                        path = dir.absolutePath
                     )
-                    if (isRoot) break
-                    current = current.parentFile
-                }
-                segments.reversed()
-            } else if (isSafId(folderId)) {
-                val uri = uriFromSafId(folderId)
-                val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList()
-                val segments = mutableListOf<BreadcrumbSegment>()
-                var cursor: DocumentFile? = doc
-                var guard = 0
-                while (cursor != null && guard < 16) {
-                    val cUri = cursor.uri
-                    val mountMatch = mountedFolders.firstOrNull { it.uriString == cUri.toString() }
-                    segments.add(
-                        BreadcrumbSegment(
-                            id = safId(cUri),
-                            label = mountMatch?.displayName ?: cursor.name ?: "本机目录",
-                            source = StorageSource.SAF_MOUNT,
-                            contentUri = cUri
-                        )
-                    )
-                    cursor = cursor.parentFile
-                    guard++
-                }
-                segments.reversed()
-            } else {
-                emptyList()
+                )
             }
         }
+        return list
+    }
+
+    fun invalidateCaches() {
+        summaryCache.clear()
+        snippetCache.clear()
+        tablePreviewCache.clear()
+    }
+
+    suspend fun getNodeById(
+        id: String,
+        mountedFolders: List<MountedFolder>,
+        includeSummary: Boolean = true
+    ): FileNode? = withContext(Dispatchers.IO) {
+        if (isLocalId(id)) {
+            val file = File(pathFromLocalId(id))
+            if (!file.exists()) return@withContext null
+            fileToNode(file, includeSummary = includeSummary && file.isDirectory)
+        } else if (isSafId(id)) {
+            val uri = uriFromSafId(id)
+            val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext null
+            documentToNode(doc, includeSummary = includeSummary && doc.isDirectory)
+        } else {
+            null
+        }
+    }
+
+    suspend fun listChildren(
+        folderId: String,
+        mountedFolders: List<MountedFolder>,
+        includeSubfolderSummary: Boolean = true
+    ): List<FileNode> = withContext(Dispatchers.IO) {
+        if (isLocalId(folderId)) {
+            val dir = File(pathFromLocalId(folderId))
+            if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
+            val files = dir.listFiles() ?: return@withContext emptyList()
+            files.asSequence()
+                .filter { !it.name.startsWith(".") }
+                .map { file ->
+                    fileToNode(file, includeSummary = includeSubfolderSummary && file.isDirectory)
+                }
+                .toList()
+        } else if (isSafId(folderId)) {
+            val uri = uriFromSafId(folderId)
+            val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList()
+            if (!doc.isDirectory) return@withContext emptyList()
+            // Avoid expensive recursive SAF Binder IPC inside giant mounted folders
+            val children = doc.listFiles().filter { !(it.name ?: "").startsWith(".") }
+            val computeSummary = includeSubfolderSummary && children.size <= 24
+            children.map { child ->
+                documentToNode(child, includeSummary = computeSummary && child.isDirectory)
+            }
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * Fast sibling lookup (never computes folder thumbnails/summaries since sibling chips only show names!).
+     */
+    suspend fun listSiblingFolders(
+        folderId: String,
+        mountedFolders: List<MountedFolder>
+    ): List<FileNode> = withContext(Dispatchers.IO) {
+        if (isLocalId(folderId)) {
+            val dir = File(pathFromLocalId(folderId))
+            val canonical = dir.canonicalPath
+            val isWorkspaceRoot = canonical == workspaceRootFile.canonicalPath
+            val isDeviceRoot = hasAllFilesAccess() && canonical == deviceStorageRootFile.canonicalPath
+
+            if (isWorkspaceRoot || isDeviceRoot) {
+                val roots = mutableListOf<FileNode>()
+                roots.add(fileToNode(workspaceRootFile, includeSummary = false))
+                if (hasAllFilesAccess() && deviceStorageRootFile.exists()) {
+                    roots.add(fileToNode(deviceStorageRootFile, includeSummary = false))
+                }
+                mountedFolders.forEach { mount ->
+                    val doc = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString))
+                    if (doc != null && doc.exists()) {
+                        roots.add(documentToNode(doc, includeSummary = false, overrideName = mount.displayName))
+                    }
+                }
+                return@withContext roots
+            }
+
+            val parent = dir.parentFile ?: return@withContext emptyList()
+            parent.listFiles()
+                ?.asSequence()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                ?.take(30)
+                ?.map { fileToNode(it, includeSummary = false) }
+                ?.toList()
+                ?: emptyList()
+        } else if (isSafId(folderId)) {
+            val uri = uriFromSafId(folderId)
+            val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList()
+            val parent = doc.parentFile
+            if (parent == null) {
+                val roots = mutableListOf(fileToNode(workspaceRootFile, includeSummary = false))
+                if (hasAllFilesAccess() && deviceStorageRootFile.exists()) {
+                    roots.add(fileToNode(deviceStorageRootFile, includeSummary = false))
+                }
+                mountedFolders.forEach { mount ->
+                    val tree = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString))
+                    if (tree != null && tree.exists()) {
+                        roots.add(documentToNode(tree, includeSummary = false, overrideName = mount.displayName))
+                    }
+                }
+                return@withContext roots
+            }
+            parent.listFiles()
+                .asSequence()
+                .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
+                .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
+                .take(20)
+                .map { documentToNode(it, includeSummary = false) }
+                .toList()
+        } else {
+            emptyList()
+        }
+    }
+
+    suspend fun getBreadcrumbs(
+        folderId: String,
+        mountedFolders: List<MountedFolder>
+    ): List<BreadcrumbSegment> = withContext(Dispatchers.IO) {
+        if (isLocalId(folderId)) {
+            val wsCanonical = workspaceRootFile.canonicalPath
+            val devCanonical = deviceStorageRootFile.canonicalPath
+            var current: File? = File(pathFromLocalId(folderId))
+            val segments = mutableListOf<BreadcrumbSegment>()
+            var guard = 0
+            while (current != null && guard < 20) {
+                val canonical = current.canonicalPath
+                val isWsRoot = canonical == wsCanonical
+                val isDevRoot = canonical == devCanonical
+                val source = if (canonical.startsWith(wsCanonical)) StorageSource.WORKSPACE else StorageSource.DEVICE_STORAGE
+                segments.add(
+                    BreadcrumbSegment(
+                        id = localId(current),
+                        label = when {
+                            isWsRoot -> "项目工作区"
+                            isDevRoot -> "内部存储"
+                            else -> current.name
+                        },
+                        source = source,
+                        localPath = current.absolutePath
+                    )
+                )
+                if (isWsRoot || isDevRoot) break
+                current = current.parentFile
+                guard++
+            }
+            segments.reversed()
+        } else if (isSafId(folderId)) {
+            val uri = uriFromSafId(folderId)
+            val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList()
+            val segments = mutableListOf<BreadcrumbSegment>()
+            var cursor: DocumentFile? = doc
+            var guard = 0
+            while (cursor != null && guard < 16) {
+                val cUri = cursor.uri
+                val mountMatch = mountedFolders.firstOrNull { it.uriString == cUri.toString() }
+                segments.add(
+                    BreadcrumbSegment(
+                        id = safId(cUri),
+                        label = mountMatch?.displayName ?: cursor.name ?: "本机目录",
+                        source = StorageSource.SAF_MOUNT,
+                        contentUri = cUri
+                    )
+                )
+                cursor = cursor.parentFile
+                guard++
+            }
+            segments.reversed()
+        } else {
+            emptyList()
+        }
+    }
 
     suspend fun buildDirectoryTree(
         expandedIds: Set<String>,
@@ -173,20 +294,48 @@ class FileRepository(private val context: Context) {
     ): List<DirectoryTreeEntry> = withContext(Dispatchers.IO) {
         val entries = mutableListOf<DirectoryTreeEntry>()
 
-        // Local workspace tree
+        // 1. Device Internal Storage Tree (when All Files Access is granted!)
+        if (hasAllFilesAccess() && deviceStorageRootFile.exists() && deviceStorageRootFile.canRead()) {
+            val devRoot = deviceStorageRootFile
+            val devId = localId(devRoot)
+            val devExpanded = devId in expandedIds
+            val hasSub = devRoot.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
+            entries.add(
+                DirectoryTreeEntry(
+                    node = fileToNode(devRoot, includeSummary = false),
+                    depth = 0,
+                    hasSubfolders = hasSub,
+                    isExpanded = devExpanded,
+                    isCurrent = currentFolderId == devId,
+                    isPinned = devId in pinnedIds
+                )
+            )
+            if (devExpanded) {
+                traverseLocalTree(
+                    dir = devRoot,
+                    depth = 1,
+                    maxDepth = 3,
+                    expandedIds = expandedIds,
+                    currentFolderId = currentFolderId,
+                    pinnedIds = pinnedIds,
+                    out = entries,
+                    includeSummaries = false // Fast tree rendering for huge device storage
+                )
+            }
+        }
+
+        // 2. Local Workspace Tree
         val rootFile = workspaceRootFile
         val rootNode = fileToNode(rootFile, includeSummary = true)
         val rootId = rootNode.id
-        val rootSubdirs = rootFile.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
-            ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-            ?: emptyList()
-        val rootExpanded = rootId in expandedIds || true // Always keep workspace root expanded for immediate visibility
+        val rootHasSub = rootFile.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
+        val rootExpanded = true
 
         entries.add(
             DirectoryTreeEntry(
                 node = rootNode,
                 depth = 0,
-                hasSubfolders = rootSubdirs.isNotEmpty(),
+                hasSubfolders = rootHasSub,
                 isExpanded = rootExpanded,
                 isCurrent = currentFolderId == rootId,
                 isPinned = rootId in pinnedIds
@@ -194,80 +343,105 @@ class FileRepository(private val context: Context) {
         )
 
         if (rootExpanded) {
-            fun traverseLocal(dir: File, depth: Int) {
-                val children = dir.listFiles()
-                    ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                    ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-                    ?: return
-                for (child in children) {
-                    val childId = localId(child)
-                    val grandSubdirs = child.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
-                    val isExp = childId in expandedIds
-                    entries.add(
-                        DirectoryTreeEntry(
-                            node = fileToNode(child, includeSummary = true),
-                            depth = depth,
-                            hasSubfolders = grandSubdirs,
-                            isExpanded = isExp,
-                            isCurrent = currentFolderId == childId,
-                            isPinned = childId in pinnedIds
-                        )
-                    )
-                    if (isExp && depth < 5) {
-                        traverseLocal(child, depth + 1)
-                    }
-                }
-            }
-            traverseLocal(rootFile, 1)
+            traverseLocalTree(
+                dir = rootFile,
+                depth = 1,
+                maxDepth = 4,
+                expandedIds = expandedIds,
+                currentFolderId = currentFolderId,
+                pinnedIds = pinnedIds,
+                out = entries,
+                includeSummaries = true
+            )
         }
 
-        // Mounted SAF trees
+        // 3. Mounted SAF Trees (keep shallow to avoid Binder IPC lag)
         for (mount in mountedFolders) {
             val treeUri = Uri.parse(mount.uriString)
             val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: continue
             if (!rootDoc.exists()) continue
             val mId = safId(rootDoc.uri)
             val isExp = mId in expandedIds
-            val subDocs = rootDoc.listFiles().filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
             entries.add(
                 DirectoryTreeEntry(
-                    node = documentToNode(rootDoc, mountedFolders, includeSummary = true, overrideName = mount.displayName),
+                    node = documentToNode(rootDoc, includeSummary = false, overrideName = mount.displayName),
                     depth = 0,
-                    hasSubfolders = subDocs.isNotEmpty(),
+                    hasSubfolders = true,
                     isExpanded = isExp,
                     isCurrent = currentFolderId == mId,
                     isPinned = mId in pinnedIds
                 )
             )
             if (isExp) {
-                fun traverseSaf(parentDoc: DocumentFile, depth: Int) {
-                    val children = parentDoc.listFiles()
-                        .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
-                        .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
-                    for (child in children) {
+                rootDoc.listFiles()
+                    .asSequence()
+                    .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
+                    .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
+                    .take(30)
+                    .forEach { child ->
                         val cId = safId(child.uri)
-                        val hasGrand = child.listFiles().any { it.isDirectory }
-                        val childExp = cId in expandedIds
                         entries.add(
                             DirectoryTreeEntry(
-                                node = documentToNode(child, mountedFolders, includeSummary = true),
-                                depth = depth,
-                                hasSubfolders = hasGrand,
-                                isExpanded = childExp,
+                                node = documentToNode(child, includeSummary = false),
+                                depth = 1,
+                                hasSubfolders = false,
+                                isExpanded = false,
                                 isCurrent = currentFolderId == cId,
                                 isPinned = cId in pinnedIds
                             )
                         )
-                        if (childExp && depth < 4) {
-                            traverseSaf(child, depth + 1)
-                        }
                     }
-                }
-                traverseSaf(rootDoc, 1)
             }
         }
 
         entries
+    }
+
+    private fun traverseLocalTree(
+        dir: File,
+        depth: Int,
+        maxDepth: Int,
+        expandedIds: Set<String>,
+        currentFolderId: String,
+        pinnedIds: Set<String>,
+        out: MutableList<DirectoryTreeEntry>,
+        includeSummaries: Boolean
+    ) {
+        val children = dir.listFiles()
+            ?.asSequence()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
+            ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+            ?.take(40)
+            ?.toList()
+            ?: return
+
+        for (child in children) {
+            val childId = localId(child)
+            val hasGrand = child.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
+            val isExp = childId in expandedIds
+            out.add(
+                DirectoryTreeEntry(
+                    node = fileToNode(child, includeSummary = includeSummaries),
+                    depth = depth,
+                    hasSubfolders = hasGrand,
+                    isExpanded = isExp,
+                    isCurrent = currentFolderId == childId,
+                    isPinned = childId in pinnedIds
+                )
+            )
+            if (isExp && depth < maxDepth) {
+                traverseLocalTree(
+                    dir = child,
+                    depth = depth + 1,
+                    maxDepth = maxDepth,
+                    expandedIds = expandedIds,
+                    currentFolderId = currentFolderId,
+                    pinnedIds = pinnedIds,
+                    out = out,
+                    includeSummaries = includeSummaries
+                )
+            }
+        }
     }
 
     suspend fun searchNodes(
@@ -282,18 +456,28 @@ class FileRepository(private val context: Context) {
 
         when (scope) {
             SearchScope.CURRENT_FOLDER -> {
-                results.addAll(listChildren(currentFolderId, mountedFolders))
+                results.addAll(listChildren(currentFolderId, mountedFolders, includeSubfolderSummary = true))
             }
             SearchScope.CURRENT_PROJECT -> {
                 val projectRootId = resolveProjectRootId(currentFolderId, mountedFolders)
-                collectRecursive(projectRootId, mountedFolders, results, maxDepth = 6)
+                collectRecursive(projectRootId, mountedFolders, results, maxDepth = 5)
             }
             SearchScope.ALL_LOCATIONS -> {
-                collectRecursive(workspaceRootId, mountedFolders, results, maxDepth = 6)
+                collectRecursive(workspaceRootId, mountedFolders, results, maxDepth = 5)
+                if (hasAllFilesAccess() && results.size < MAX_SEARCH_RESULTS) {
+                    // Search primary user folders inside device storage fast
+                    listOf("Download", "Documents", "Pictures", "DCIM").forEach { folderName ->
+                        val f = File(deviceStorageRootFile, folderName)
+                        if (f.exists() && f.isDirectory && results.size < MAX_SEARCH_RESULTS) {
+                            collectRecursive(localId(f), mountedFolders, results, maxDepth = 3)
+                        }
+                    }
+                }
                 for (mount in mountedFolders) {
+                    if (results.size >= MAX_SEARCH_RESULTS) break
                     val doc = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString))
                     if (doc != null && doc.exists()) {
-                        collectRecursive(safId(doc.uri), mountedFolders, results, maxDepth = 4)
+                        collectRecursive(safId(doc.uri), mountedFolders, results, maxDepth = 2)
                     }
                 }
             }
@@ -306,35 +490,39 @@ class FileRepository(private val context: Context) {
                 (node.textPreviewSnippet?.lowercase(Locale.ROOT)?.contains(trimmed) == true)
             val matchesCategory = when {
                 categoryFilter == FileCategory.ALL -> true
-                node.isDirectory -> trimmed.isNotEmpty() && matchesQuery && categoryFilter == FileCategory.ALL
+                node.isDirectory -> false
                 else -> node.category == categoryFilter
             }
             matchesQuery && matchesCategory
-        }
+        }.take(MAX_SEARCH_RESULTS)
     }
 
     suspend fun listAllDestinationFolders(mountedFolders: List<MountedFolder>): List<Pair<FileNode, Int>> =
         withContext(Dispatchers.IO) {
             val list = mutableListOf<Pair<FileNode, Int>>()
-            fun walkLocal(dir: File, depth: Int) {
+            if (hasAllFilesAccess() && deviceStorageRootFile.exists()) {
+                list.add(fileToNode(deviceStorageRootFile, includeSummary = false) to 0)
+                deviceStorageRootFile.listFiles()
+                    ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
+                    ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                    ?.take(25)
+                    ?.forEach { list.add(fileToNode(it, includeSummary = false) to 1) }
+            }
+
+            fun walkWorkspace(dir: File, depth: Int) {
                 list.add(fileToNode(dir, includeSummary = false) to depth)
+                if (depth >= 3) return
                 dir.listFiles()
                     ?.filter { it.isDirectory && !it.name.startsWith(".") }
                     ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-                    ?.forEach { walkLocal(it, depth + 1) }
+                    ?.forEach { walkWorkspace(it, depth + 1) }
             }
-            walkLocal(workspaceRootFile, 0)
+            walkWorkspace(workspaceRootFile, 0)
 
             for (mount in mountedFolders) {
                 val tree = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString)) ?: continue
                 if (!tree.exists()) continue
-                list.add(documentToNode(tree, mountedFolders, includeSummary = false, overrideName = mount.displayName) to 0)
-                tree.listFiles()
-                    .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
-                    .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
-                    .forEach { child ->
-                        list.add(documentToNode(child, mountedFolders, includeSummary = false) to 1)
-                    }
+                list.add(documentToNode(tree, includeSummary = false, overrideName = mount.displayName) to 0)
             }
             list
         }
@@ -344,7 +532,7 @@ class FileRepository(private val context: Context) {
             val cleanName = name.trim().replace("/", "_")
             if (cleanName.isEmpty()) return@withContext Result.failure(IllegalArgumentException("文件夹名称不能为空"))
             try {
-                if (isLocalId(parentId)) {
+                val result = if (isLocalId(parentId)) {
                     val parent = File(pathFromLocalId(parentId))
                     val target = uniqueLocalFile(parent, cleanName, isDir = true)
                     if (!target.mkdirs()) return@withContext Result.failure(IllegalStateException("创建文件夹失败"))
@@ -354,8 +542,10 @@ class FileRepository(private val context: Context) {
                         ?: return@withContext Result.failure(IllegalStateException("无法访问当前挂载目录"))
                     val created = parentDoc.createDirectory(cleanName)
                         ?: return@withContext Result.failure(IllegalStateException("挂载目录创建失败"))
-                    Result.success(documentToNode(created, mountedFolders, includeSummary = true))
+                    Result.success(documentToNode(created, includeSummary = false))
                 }
+                invalidateCaches()
+                result
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -371,7 +561,7 @@ class FileRepository(private val context: Context) {
         if (base.isEmpty()) return@withContext Result.failure(IllegalArgumentException("文件名不能为空"))
         val fileName = if (base.contains('.')) base else "$base.md"
         try {
-            if (isLocalId(parentId)) {
+            val result = if (isLocalId(parentId)) {
                 val parent = File(pathFromLocalId(parentId))
                 val target = uniqueLocalFile(parent, fileName, isDir = false)
                 target.writeText(content, Charsets.UTF_8)
@@ -385,8 +575,10 @@ class FileRepository(private val context: Context) {
                 context.contentResolver.openOutputStream(created.uri)?.use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                 }
-                Result.success(documentToNode(created, mountedFolders, includeSummary = false))
+                Result.success(documentToNode(created, includeSummary = false))
             }
+            invalidateCaches()
+            result
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -397,7 +589,7 @@ class FileRepository(private val context: Context) {
             val clean = newName.trim().replace("/", "_")
             if (clean.isEmpty()) return@withContext Result.failure(IllegalArgumentException("名称不能为空"))
             try {
-                if (node.localPath != null) {
+                val result = if (node.localPath != null) {
                     val src = File(node.localPath)
                     val dst = File(src.parentFile, clean)
                     if (dst.exists()) return@withContext Result.failure(IllegalStateException("同名项目已存在"))
@@ -407,10 +599,12 @@ class FileRepository(private val context: Context) {
                     val doc = resolveSafDocument(node.contentUri, mountedFolders)
                         ?: return@withContext Result.failure(IllegalStateException("无法访问文件"))
                     if (!doc.renameTo(clean)) return@withContext Result.failure(IllegalStateException("重命名失败"))
-                    Result.success(documentToNode(doc, mountedFolders, includeSummary = doc.isDirectory))
+                    Result.success(documentToNode(doc, includeSummary = false))
                 } else {
                     Result.failure(IllegalStateException("无效的文件路径"))
                 }
+                invalidateCaches()
+                result
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -419,9 +613,10 @@ class FileRepository(private val context: Context) {
     suspend fun deleteNode(node: FileNode, mountedFolders: List<MountedFolder>): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
-                if (node.localPath != null) {
+                val result = if (node.localPath != null) {
                     val f = File(node.localPath)
-                    if (f.canonicalPath == workspaceRootFile.canonicalPath) {
+                    val cPath = f.canonicalPath
+                    if (cPath == workspaceRootFile.canonicalPath || cPath == deviceStorageRootFile.canonicalPath) {
                         return@withContext Result.failure(IllegalStateException("无法删除根目录"))
                     }
                     val ok = if (f.isDirectory) f.deleteRecursively() else f.delete()
@@ -433,6 +628,8 @@ class FileRepository(private val context: Context) {
                 } else {
                     Result.failure(IllegalStateException("无效节点"))
                 }
+                invalidateCaches()
+                result
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -444,7 +641,7 @@ class FileRepository(private val context: Context) {
         mountedFolders: List<MountedFolder>
     ): Result<FileNode> = withContext(Dispatchers.IO) {
         try {
-            if (node.localPath != null && isLocalId(targetFolderId)) {
+            val result = if (node.localPath != null && isLocalId(targetFolderId)) {
                 val src = File(node.localPath)
                 val targetDir = File(pathFromLocalId(targetFolderId))
                 if (src.isDirectory && targetDir.canonicalPath.startsWith(src.canonicalPath)) {
@@ -456,32 +653,33 @@ class FileRepository(private val context: Context) {
                 } else {
                     src.copyTo(dst, overwrite = false)
                 }
-                return@withContext Result.success(fileToNode(dst, includeSummary = dst.isDirectory))
-            }
-
-            // Cross-storage or SAF single-file copy
-            if (node.isDirectory) {
-                return@withContext Result.failure(IllegalStateException("跨存储复制暂仅支持单个或多个文件"))
-            }
-            val input = openNodeInputStream(node)
-                ?: return@withContext Result.failure(IllegalStateException("无法读取源文件"))
-            input.use { stream ->
-                if (isLocalId(targetFolderId)) {
-                    val targetDir = File(pathFromLocalId(targetFolderId))
-                    val dst = uniqueLocalFile(targetDir, node.name, isDir = false)
-                    dst.outputStream().use { out -> stream.copyTo(out) }
-                    Result.success(fileToNode(dst, includeSummary = false))
-                } else {
-                    val targetDoc = resolveSafDocument(uriFromSafId(targetFolderId), mountedFolders)
-                        ?: return@withContext Result.failure(IllegalStateException("无法访问目标目录"))
-                    val created = targetDoc.createFile(node.mimeType, node.name)
-                        ?: return@withContext Result.failure(IllegalStateException("目标目录创建文件失败"))
-                    context.contentResolver.openOutputStream(created.uri)?.use { out ->
-                        stream.copyTo(out)
+                Result.success(fileToNode(dst, includeSummary = dst.isDirectory))
+            } else {
+                if (node.isDirectory) {
+                    return@withContext Result.failure(IllegalStateException("跨存储复制暂仅支持单个或多个文件"))
+                }
+                val input = openNodeInputStream(node)
+                    ?: return@withContext Result.failure(IllegalStateException("无法读取源文件"))
+                input.use { stream ->
+                    if (isLocalId(targetFolderId)) {
+                        val targetDir = File(pathFromLocalId(targetFolderId))
+                        val dst = uniqueLocalFile(targetDir, node.name, isDir = false)
+                        dst.outputStream().use { out -> stream.copyTo(out) }
+                        Result.success(fileToNode(dst, includeSummary = false))
+                    } else {
+                        val targetDoc = resolveSafDocument(uriFromSafId(targetFolderId), mountedFolders)
+                            ?: return@withContext Result.failure(IllegalStateException("无法访问目标目录"))
+                        val created = targetDoc.createFile(node.mimeType, node.name)
+                            ?: return@withContext Result.failure(IllegalStateException("目标目录创建文件失败"))
+                        context.contentResolver.openOutputStream(created.uri)?.use { out ->
+                            stream.copyTo(out)
+                        }
+                        Result.success(documentToNode(created, includeSummary = false))
                     }
-                    Result.success(documentToNode(created, mountedFolders, includeSummary = false))
                 }
             }
+            invalidateCaches()
+            result
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -494,6 +692,18 @@ class FileRepository(private val context: Context) {
     ): Result<FileNode> = withContext(Dispatchers.IO) {
         if (node.parentId == targetFolderId) {
             return@withContext Result.failure(IllegalStateException("文件已在该目录中"))
+        }
+        // Fast atomic rename when moving within the same local filesystem!
+        if (node.localPath != null && isLocalId(targetFolderId)) {
+            val src = File(node.localPath)
+            val targetDir = File(pathFromLocalId(targetFolderId))
+            if (!src.isDirectory || !targetDir.canonicalPath.startsWith(src.canonicalPath)) {
+                val dst = uniqueLocalFile(targetDir, src.name, src.isDirectory)
+                if (src.renameTo(dst)) {
+                    invalidateCaches()
+                    return@withContext Result.success(fileToNode(dst, includeSummary = dst.isDirectory))
+                }
+            }
         }
         val copied = copyNode(node, targetFolderId, mountedFolders)
         if (copied.isFailure) return@withContext copied
@@ -513,7 +723,7 @@ class FileRepository(private val context: Context) {
             val mime = context.contentResolver.getType(sourceUri) ?: FileFormatting.guessMimeType(displayName)
             val input = context.contentResolver.openInputStream(sourceUri)
                 ?: return@withContext Result.failure(IllegalStateException("无法读取所选文件"))
-            input.use { stream ->
+            val result = input.use { stream ->
                 if (isLocalId(targetFolderId)) {
                     val dir = File(pathFromLocalId(targetFolderId))
                     val dst = uniqueLocalFile(dir, displayName, isDir = false)
@@ -527,9 +737,11 @@ class FileRepository(private val context: Context) {
                     context.contentResolver.openOutputStream(created.uri)?.use { out ->
                         stream.copyTo(out)
                     }
-                    Result.success(documentToNode(created, mountedFolders, includeSummary = false))
+                    Result.success(documentToNode(created, includeSummary = false))
                 }
             }
+            invalidateCaches()
+            result
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -538,7 +750,7 @@ class FileRepository(private val context: Context) {
     suspend fun readTextContent(node: FileNode): String = withContext(Dispatchers.IO) {
         try {
             openNodeInputStream(node)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                val chars = CharArray(65536)
+                val chars = CharArray(131072)
                 val count = reader.read(chars)
                 if (count > 0) String(chars, 0, count) else ""
             } ?: ""
@@ -549,7 +761,7 @@ class FileRepository(private val context: Context) {
 
     suspend fun saveTextContent(node: FileNode, newText: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            if (node.localPath != null) {
+            val res = if (node.localPath != null) {
                 File(node.localPath).writeText(newText, Charsets.UTF_8)
                 Result.success(Unit)
             } else if (node.contentUri != null) {
@@ -560,6 +772,8 @@ class FileRepository(private val context: Context) {
             } else {
                 Result.failure(IllegalStateException("无法写入该文件"))
             }
+            invalidateCaches()
+            res
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -596,27 +810,42 @@ class FileRepository(private val context: Context) {
     }
 
     fun getShareableUri(node: FileNode): Uri? {
-        return when {
-            node.localPath != null -> {
-                val file = File(node.localPath)
-                if (!file.exists()) return null
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return try {
+            when {
+                node.localPath != null -> {
+                    val file = File(node.localPath)
+                    if (!file.exists()) return null
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }
+                node.contentUri != null -> node.contentUri
+                else -> null
             }
-            node.contentUri != null -> node.contentUri
-            else -> null
+        } catch (_: Exception) {
+            null
         }
     }
 
     fun resolveProjectRootId(folderId: String, mountedFolders: List<MountedFolder>): String {
         if (isLocalId(folderId)) {
-            val rootPath = workspaceRootFile.canonicalPath
+            val wsPath = workspaceRootFile.canonicalPath
+            val devPath = deviceStorageRootFile.canonicalPath
             val file = File(pathFromLocalId(folderId))
             val canonical = file.canonicalPath
-            if (canonical == rootPath || !canonical.startsWith(rootPath)) return workspaceRootId
-            val rel = canonical.removePrefix(rootPath).removePrefix("/")
-            val topSegment = rel.substringBefore('/')
-            val projectDir = File(workspaceRootFile, topSegment)
-            return if (projectDir.exists() && projectDir.isDirectory) localId(projectDir) else workspaceRootId
+            if (canonical.startsWith(wsPath)) {
+                if (canonical == wsPath) return workspaceRootId
+                val rel = canonical.removePrefix(wsPath).removePrefix("/")
+                val top = rel.substringBefore('/')
+                val projectDir = File(workspaceRootFile, top)
+                return if (projectDir.exists() && projectDir.isDirectory) localId(projectDir) else workspaceRootId
+            }
+            if (canonical.startsWith(devPath)) {
+                if (canonical == devPath) return deviceStorageRootId
+                val rel = canonical.removePrefix(devPath).removePrefix("/")
+                val top = rel.substringBefore('/')
+                val topDir = File(deviceStorageRootFile, top)
+                return if (topDir.exists() && topDir.isDirectory) localId(topDir) else deviceStorageRootId
+            }
+            return folderId
         } else if (isSafId(folderId)) {
             val uriStr = folderId.removePrefix(SAF_PREFIX)
             val matchedMount = mountedFolders.firstOrNull { uriStr.startsWith(it.uriString) }
@@ -632,19 +861,24 @@ class FileRepository(private val context: Context) {
         maxDepth: Int,
         depth: Int = 0
     ) {
-        if (depth > maxDepth) return
+        if (depth > maxDepth || out.size >= MAX_SEARCH_RESULTS) return
         if (isLocalId(folderId)) {
             val dir = File(pathFromLocalId(folderId))
-            dir.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { f ->
-                out.add(fileToNode(f, includeSummary = f.isDirectory))
+            val children = dir.listFiles() ?: return
+            for (f in children) {
+                if (out.size >= MAX_SEARCH_RESULTS) break
+                if (f.name.startsWith(".") || f.name == "Android") continue
+                out.add(fileToNode(f, includeSummary = false))
                 if (f.isDirectory) {
                     collectRecursive(localId(f), mountedFolders, out, maxDepth, depth + 1)
                 }
             }
         } else if (isSafId(folderId)) {
             val doc = resolveSafDocument(uriFromSafId(folderId), mountedFolders) ?: return
-            doc.listFiles().filter { !(it.name ?: "").startsWith(".") }.forEach { child ->
-                out.add(documentToNode(child, mountedFolders, includeSummary = child.isDirectory))
+            for (child in doc.listFiles()) {
+                if (out.size >= MAX_SEARCH_RESULTS) break
+                if ((child.name ?: "").startsWith(".")) continue
+                out.add(documentToNode(child, includeSummary = false))
                 if (child.isDirectory) {
                     collectRecursive(safId(child.uri), mountedFolders, out, maxDepth, depth + 1)
                 }
@@ -653,15 +887,25 @@ class FileRepository(private val context: Context) {
     }
 
     private fun fileToNode(file: File, includeSummary: Boolean): FileNode {
-        val isRoot = file.canonicalPath == workspaceRootFile.canonicalPath
-        val displayName = if (isRoot) "项目工作区" else file.name
-        val relPath = computeLocalRelativePath(file)
+        val canonical = try { file.canonicalPath } catch (_: Exception) { file.absolutePath }
+        val wsCanonical = workspaceRootFile.canonicalPath
+        val devCanonical = deviceStorageRootFile.canonicalPath
+        val isWsRoot = canonical == wsCanonical
+        val isDevRoot = canonical == devCanonical
+        val source = if (canonical.startsWith(wsCanonical)) StorageSource.WORKSPACE else StorageSource.DEVICE_STORAGE
+
+        val displayName = when {
+            isWsRoot -> "项目工作区"
+            isDevRoot -> "内部存储"
+            else -> file.name
+        }
+        val relPath = computeLocalRelativePath(canonical, wsCanonical, devCanonical)
         val mime = if (file.isDirectory) "vnd.android.document/directory" else FileFormatting.guessMimeType(file.name)
         val cat = if (file.isDirectory) FileCategory.ALL else FileFormatting.categorizeFile(file.name, mime)
 
-        val summary = if (file.isDirectory && includeSummary) buildLocalFolderSummary(file) else null
-        val snippet = if (!file.isDirectory && cat == FileCategory.TEXT) readShortTextSnippet(file) else null
-        val tableRows = if (!file.isDirectory && cat == FileCategory.TABLE) readShortTablePreview(file) else null
+        val summary = if (file.isDirectory && includeSummary) getCachedLocalFolderSummary(file) else null
+        val snippet = if (!file.isDirectory && cat == FileCategory.TEXT) getCachedTextSnippet(file) else null
+        val tableRows = if (!file.isDirectory && cat == FileCategory.TABLE) getCachedTablePreview(file) else null
 
         return FileNode(
             id = localId(file),
@@ -671,10 +915,10 @@ class FileRepository(private val context: Context) {
             mimeType = mime,
             sizeBytes = if (file.isDirectory) 0L else file.length(),
             lastModified = file.lastModified(),
-            source = StorageSource.WORKSPACE,
+            source = source,
             localPath = file.absolutePath,
             contentUri = null,
-            parentId = if (isRoot) null else file.parentFile?.let { localId(it) },
+            parentId = if (isWsRoot || isDevRoot) null else file.parentFile?.let { localId(it) },
             relativePath = relPath,
             folderSummary = summary,
             textPreviewSnippet = snippet,
@@ -682,38 +926,53 @@ class FileRepository(private val context: Context) {
         )
     }
 
+    private fun getCachedLocalFolderSummary(dir: File): FolderSummary {
+        val key = "${dir.absolutePath}:${dir.lastModified()}"
+        summaryCache[key]?.let { return it }
+        val computed = buildLocalFolderSummary(dir)
+        summaryCache[key] = computed
+        return computed
+    }
+
     private fun buildLocalFolderSummary(dir: File): FolderSummary {
-        val children = dir.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
+        val rawChildren = dir.listFiles() ?: emptyArray()
+        var totalVisible = 0
         var subCount = 0
         var imgCount = 0
         var pdfCount = 0
         var docCount = 0
         var tableCount = 0
-        val peekCandidates = mutableListOf<FolderPeekItem>()
 
-        // First collect direct children (prioritize images, then PDFs, then tables/docs)
-        val directFiles = mutableListOf<File>()
-        val nestedDirs = mutableListOf<File>()
-        for (child in children) {
+        val directFiles = ArrayList<File>(16)
+        val nestedDirs = ArrayList<File>(8)
+
+        for (child in rawChildren) {
+            val name = child.name
+            if (name.startsWith(".")) continue
+            totalVisible++
             if (child.isDirectory) {
                 subCount++
-                nestedDirs.add(child)
+                if (nestedDirs.size < 4 && name != "Android") nestedDirs.add(child)
             } else {
-                directFiles.add(child)
-                when (FileFormatting.categorizeFile(child.name, FileFormatting.guessMimeType(child.name))) {
+                val cat = FileFormatting.categorizeFile(name, FileFormatting.guessMimeType(name))
+                when (cat) {
                     FileCategory.IMAGE -> imgCount++
                     FileCategory.PDF -> pdfCount++
                     FileCategory.TABLE -> tableCount++
-                    FileCategory.TEXT -> docCount++
                     else -> docCount++
+                }
+                if (directFiles.size < MAX_PEEK_SCAN_ENTRIES) {
+                    directFiles.add(child)
                 }
             }
         }
 
+        val peekCandidates = ArrayList<FolderPeekItem>(3)
         val prioritized = directFiles.sortedWith(
             compareBy<File> { filePriority(FileFormatting.categorizeFile(it.name, FileFormatting.guessMimeType(it.name))) }
                 .thenByDescending { it.lastModified() }
         )
+
         for (f in prioritized.take(3)) {
             val cat = FileFormatting.categorizeFile(f.name, FileFormatting.guessMimeType(f.name))
             peekCandidates.add(
@@ -722,16 +981,26 @@ class FileRepository(private val context: Context) {
                     name = f.name,
                     category = cat,
                     localPath = f.absolutePath,
-                    snippet = if (cat == FileCategory.TEXT || cat == FileCategory.TABLE) readShortTextSnippet(f, 80) else null
+                    snippet = if (cat == FileCategory.TEXT && f.length() < 32_768L) getCachedTextSnippet(f, 70) else null
                 )
             )
         }
 
-        // If a project folder mainly contains subfolders (e.g. 01_静安艺术馆), peek 1 level deeper for images/PDFs so the glass folder always shows rich real content!
+        // Peek 1 level deeper only if we have fewer than 3 direct peek items (bounded to 4 subdirs x 12 files)
         if (peekCandidates.size < 3 && nestedDirs.isNotEmpty()) {
-            val deepFiles = nestedDirs.flatMap { sub ->
-                sub.listFiles()?.filter { it.isFile && !it.name.startsWith(".") } ?: emptyList()
-            }.sortedWith(
+            val deepFiles = ArrayList<File>(16)
+            for (sub in nestedDirs) {
+                val subList = sub.listFiles() ?: continue
+                var taken = 0
+                for (sf in subList) {
+                    if (sf.isFile && !sf.name.startsWith(".")) {
+                        deepFiles.add(sf)
+                        taken++
+                        if (taken >= 12) break
+                    }
+                }
+            }
+            deepFiles.sortWith(
                 compareBy<File> { filePriority(FileFormatting.categorizeFile(it.name, FileFormatting.guessMimeType(it.name))) }
                     .thenByDescending { it.lastModified() }
             )
@@ -744,7 +1013,7 @@ class FileRepository(private val context: Context) {
                         name = f.name,
                         category = cat,
                         localPath = f.absolutePath,
-                        snippet = if (cat == FileCategory.TEXT || cat == FileCategory.TABLE) readShortTextSnippet(f, 80) else null
+                        snippet = if (cat == FileCategory.TEXT && f.length() < 32_768L) getCachedTextSnippet(f, 70) else null
                     )
                 )
             }
@@ -753,7 +1022,7 @@ class FileRepository(private val context: Context) {
         val tag = deriveFolderCategoryTag(dir.name, imgCount, pdfCount, tableCount, docCount, subCount)
 
         return FolderSummary(
-            totalItems = children.size,
+            totalItems = totalVisible,
             subfolderCount = subCount,
             imageCount = imgCount,
             pdfCount = pdfCount,
@@ -766,25 +1035,25 @@ class FileRepository(private val context: Context) {
 
     private fun documentToNode(
         doc: DocumentFile,
-        mountedFolders: List<MountedFolder>,
         includeSummary: Boolean,
         overrideName: String? = null
     ): FileNode {
         val name = overrideName ?: doc.name ?: "未命名"
-        val mime = if (doc.isDirectory) "vnd.android.document/directory" else (doc.type ?: FileFormatting.guessMimeType(name))
-        val cat = if (doc.isDirectory) FileCategory.ALL else FileFormatting.categorizeFile(name, mime)
-        val summary = if (doc.isDirectory && includeSummary) buildSafFolderSummary(doc) else null
-        val snippet = if (!doc.isDirectory && cat == FileCategory.TEXT) readShortSafSnippet(doc.uri) else null
-        val tableRows = if (!doc.isDirectory && cat == FileCategory.TABLE) readShortSafTablePreview(doc.uri, name) else null
+        val isDir = doc.isDirectory
+        val mime = if (isDir) "vnd.android.document/directory" else (doc.type ?: FileFormatting.guessMimeType(name))
+        val cat = if (isDir) FileCategory.ALL else FileFormatting.categorizeFile(name, mime)
+        val summary = if (isDir && includeSummary) buildSafFolderSummary(doc) else null
+        val snippet = if (!isDir && cat == FileCategory.TEXT) readShortSafSnippet(doc.uri) else null
+        val tableRows = if (!isDir && cat == FileCategory.TABLE) readShortSafTablePreview(doc.uri, name) else null
 
         val parentDoc = doc.parentFile
         return FileNode(
             id = safId(doc.uri),
             name = name,
-            isDirectory = doc.isDirectory,
+            isDirectory = isDir,
             category = cat,
             mimeType = mime,
-            sizeBytes = if (doc.isDirectory) 0L else doc.length(),
+            sizeBytes = if (isDir) 0L else doc.length(),
             lastModified = doc.lastModified(),
             source = StorageSource.SAF_MOUNT,
             localPath = null,
@@ -798,15 +1067,18 @@ class FileRepository(private val context: Context) {
     }
 
     private fun buildSafFolderSummary(dir: DocumentFile): FolderSummary {
+        val key = "saf:${dir.uri}:${dir.lastModified()}"
+        summaryCache[key]?.let { return it }
+
         val children = dir.listFiles().filter { !(it.name ?: "").startsWith(".") }
         var subCount = 0
         var imgCount = 0
         var pdfCount = 0
         var docCount = 0
         var tableCount = 0
-        val files = mutableListOf<DocumentFile>()
+        val files = ArrayList<DocumentFile>(16)
 
-        for (child in children) {
+        for (child in children.take(MAX_PEEK_SCAN_ENTRIES)) {
             if (child.isDirectory) {
                 subCount++
             } else {
@@ -838,8 +1110,7 @@ class FileRepository(private val context: Context) {
             }
 
         val tag = deriveFolderCategoryTag(dir.name ?: "", imgCount, pdfCount, tableCount, docCount, subCount)
-
-        return FolderSummary(
+        val summary = FolderSummary(
             totalItems = children.size,
             subfolderCount = subCount,
             imageCount = imgCount,
@@ -849,6 +1120,8 @@ class FileRepository(private val context: Context) {
             peekItems = peekItems,
             categoryTag = tag
         )
+        summaryCache[key] = summary
+        return summary
     }
 
     private fun deriveFolderCategoryTag(
@@ -860,10 +1133,12 @@ class FileRepository(private val context: Context) {
         sub: Int
     ): String {
         return when {
-            name.contains("效果") || name.contains("渲染") || name.contains("实拍") -> "图集"
+            name.contains("效果") || name.contains("渲染") || name.contains("实拍") || name.equals("DCIM", true) || name.equals("Pictures", true) -> "图集"
             name.contains("材质") || name.contains("石材") -> "材质"
-            name.contains("PDF") || name.contains("汇报") -> "PDF"
+            name.contains("PDF", true) || name.contains("汇报") -> "PDF"
             name.contains("施工") || name.contains("节点") -> "施工"
+            name.equals("Download", true) || name.contains("下载") -> "下载"
+            name.equals("Documents", true) || name.contains("文档") -> "文档"
             name.contains("合同") || name.contains("归档") -> "归档"
             img >= pdf && img >= doc && img > 0 -> "影像"
             pdf > 0 && pdf >= doc -> "PDF"
@@ -881,16 +1156,24 @@ class FileRepository(private val context: Context) {
         else -> 4
     }
 
-    private fun computeLocalRelativePath(file: File): String {
-        val rootPath = workspaceRootFile.canonicalPath
-        val path = file.canonicalPath
-        if (path == rootPath) return "项目工作区"
-        val rel = path.removePrefix(rootPath).removePrefix("/")
-        return "项目工作区 / ${rel.replace("/", " / ")}"
+    private fun computeLocalRelativePath(canonical: String, wsCanonical: String, devCanonical: String): String {
+        if (canonical == wsCanonical) return "项目工作区"
+        if (canonical.startsWith(wsCanonical)) {
+            val rel = canonical.removePrefix(wsCanonical).removePrefix("/")
+            return "项目工作区 / ${rel.replace("/", " / ")}"
+        }
+        if (canonical == devCanonical) return "内部存储"
+        if (canonical.startsWith(devCanonical)) {
+            val rel = canonical.removePrefix(devCanonical).removePrefix("/")
+            return "内部存储 / ${rel.replace("/", " / ")}"
+        }
+        return canonical
     }
 
-    private fun readShortTextSnippet(file: File, maxChars: Int = 180): String {
-        return try {
+    private fun getCachedTextSnippet(file: File, maxChars: Int = 220): String {
+        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}:$maxChars"
+        snippetCache[key]?.let { return it }
+        val text = try {
             file.bufferedReader(Charsets.UTF_8).use { reader ->
                 val buf = CharArray(maxChars)
                 val n = reader.read(buf)
@@ -899,10 +1182,23 @@ class FileRepository(private val context: Context) {
         } catch (_: Exception) {
             ""
         }
+        snippetCache[key] = text
+        return text
     }
 
-    private fun readShortSafSnippet(uri: Uri, maxChars: Int = 160): String {
-        return try {
+    private fun getCachedTablePreview(file: File): List<List<String>> {
+        val key = "tbl:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        tablePreviewCache[key]?.let { return it }
+        val snippet = getCachedTextSnippet(file, 450)
+        val rows = parseDelimitedRows(snippet, isTsv = file.extension.equals("tsv", true), maxRows = 4)
+        tablePreviewCache[key] = rows
+        return rows
+    }
+
+    private fun readShortSafSnippet(uri: Uri, maxChars: Int = 180): String {
+        val key = "saf:$uri:$maxChars"
+        snippetCache[key]?.let { return it }
+        val text = try {
             context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
                 val buf = CharArray(maxChars)
                 val n = reader.read(buf)
@@ -911,16 +1207,17 @@ class FileRepository(private val context: Context) {
         } catch (_: Exception) {
             ""
         }
-    }
-
-    private fun readShortTablePreview(file: File): List<List<String>> {
-        val snippet = readShortTextSnippet(file, 450)
-        return parseDelimitedRows(snippet, isTsv = file.extension.equals("tsv", true), maxRows = 4)
+        snippetCache[key] = text
+        return text
     }
 
     private fun readShortSafTablePreview(uri: Uri, name: String): List<List<String>> {
-        val snippet = readShortSafSnippet(uri, 450)
-        return parseDelimitedRows(snippet, isTsv = name.endsWith(".tsv", true), maxRows = 4)
+        val key = "saftbl:$uri"
+        tablePreviewCache[key]?.let { return it }
+        val snippet = readShortSafSnippet(uri, 420)
+        val rows = parseDelimitedRows(snippet, isTsv = name.endsWith(".tsv", true), maxRows = 4)
+        tablePreviewCache[key] = rows
+        return rows
     }
 
     private fun parseDelimitedRows(raw: String, isTsv: Boolean, maxRows: Int): List<List<String>> {
@@ -964,7 +1261,6 @@ class FileRepository(private val context: Context) {
         if (direct != null && direct.exists()) return direct
         val single = DocumentFile.fromSingleUri(context, uri)
         if (single != null && single.exists()) return single
-        // Fallback: check mounted trees
         for (m in mountedFolders) {
             if (m.uriString == uri.toString()) {
                 return DocumentFile.fromTreeUri(context, Uri.parse(m.uriString))

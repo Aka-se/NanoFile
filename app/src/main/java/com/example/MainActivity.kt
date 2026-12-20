@@ -1,10 +1,13 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -80,6 +83,7 @@ class MainActivity : ComponentActivity() {
             FolioTheme {
                 FolioApp(
                     viewModel = viewModel,
+                    onRequestAllFilesAccess = ::requestAllFilesAccessPermission,
                     onOpenExternal = ::openFileWithExternalApp,
                     onShareNodes = ::shareNodesWithExternalApp,
                     onReturnPickedFiles = ::returnPickedAttachments,
@@ -89,6 +93,36 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshStoragePermissionState()
+    }
+
+    private fun requestAllFilesAccessPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } catch (_: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ),
+                1001
+            )
         }
     }
 
@@ -178,6 +212,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FolioApp(
     viewModel: FolioViewModel,
+    onRequestAllFilesAccess: () -> Unit,
     onOpenExternal: (FileNode) -> Boolean,
     onShareNodes: (List<FileNode>) -> Boolean,
     onReturnPickedFiles: (List<FileNode>) -> Unit,
@@ -288,6 +323,8 @@ fun FolioApp(
                         when (mode) {
                             DockViewMode.DIRECTORY -> {
                                 DirectoryView(
+                                    hasAllFilesAccess = state.hasAllFilesAccess,
+                                    deviceShortcuts = state.deviceShortcuts,
                                     treeEntries = state.directoryTree,
                                     pinnedNodes = state.pinnedNodes,
                                     recentNodes = state.recentNodes,
@@ -295,6 +332,7 @@ fun FolioApp(
                                     mountedFolders = state.mountedFolders,
                                     currentFolderId = state.currentFolderId,
                                     pinnedIds = state.pinnedFolderIds,
+                                    onRequestAllFilesAccess = onRequestAllFilesAccess,
                                     onSelectFolder = { id, switchToContent ->
                                         viewModel.navigateToFolder(id, switchToContent)
                                     },
@@ -425,6 +463,7 @@ fun FolioApp(
         if (state.showCreateSheet) {
             CreateAndImportSheet(
                 currentFolderName = state.currentFolderNode?.name ?: "项目工作区",
+                hasAllFilesAccess = state.hasAllFilesAccess,
                 onDismiss = { viewModel.setShowCreateSheet(false) },
                 onCreateFolder = { viewModel.setShowCreateFolderDialog(true) },
                 onCreateNote = { viewModel.setShowCreateNoteDialog(true) },
@@ -435,6 +474,10 @@ fun FolioApp(
                 },
                 onImportFiles = {
                     importFilesLauncher.launch(arrayOf("*/*"))
+                },
+                onRequestAllFilesAccess = onRequestAllFilesAccess,
+                onOpenDeviceStorage = {
+                    viewModel.navigateToFolder(viewModel.repository.deviceStorageRootId, switchToContent = true)
                 },
                 onMountDeviceFolder = {
                     mountTreeLauncher.launch(null)

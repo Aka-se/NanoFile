@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -90,6 +91,7 @@ import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.PickerConfig
+import com.example.ui.components.MarkdownDocumentView
 import com.example.ui.theme.FolioDangerRed
 import com.example.ui.theme.FolioMonoFamily
 import com.example.ui.theme.FolioTableSoft
@@ -648,7 +650,9 @@ private fun TextFilePreview(
     onSave: (String) -> Unit
 ) {
     val folioColors = LocalFolioColors.current
+    val isMarkdownFile = file.extension in setOf("md", "markdown")
     var textContent by remember(file.id) { mutableStateOf<String?>(null) }
+    var showFormattedMarkdown by remember(file.id) { mutableStateOf(isMarkdownFile) }
     var isEditing by remember(file.id) { mutableStateOf(false) }
     var draftText by remember(file.id) { mutableStateOf("") }
 
@@ -675,17 +679,41 @@ private fun TextFilePreview(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "文本直览 · ${loaded.lines().size} 行",
-                style = MaterialTheme.typography.labelMedium,
-                color = folioColors.inkMuted
-            )
+            // Crisp Format Window Switcher: 排版视图 vs 源码视图
+            if (!isEditing) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(0.8.dp, folioColors.hairline, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FormatTabPill(
+                        label = "排版格式",
+                        selected = showFormattedMarkdown,
+                        onClick = { showFormattedMarkdown = true }
+                    )
+                    FormatTabPill(
+                        label = "纯文本",
+                        selected = !showFormattedMarkdown,
+                        onClick = { showFormattedMarkdown = false }
+                    )
+                }
+            } else {
+                Text(
+                    text = "编辑源码 · ${draftText.lines().size} 行",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = folioColors.inkMuted
+                )
+            }
+
             if (isEditing) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
                         draftText = loaded
                         isEditing = false
@@ -720,29 +748,72 @@ private fun TextFilePreview(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, folioColors.hairline)
         ) {
-            if (isEditing) {
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = { draftText = it },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(10.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp)
-                )
-            } else {
-                SelectionContainer {
-                    Text(
-                        text = loaded.ifBlank { "（空文档）" },
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
+            when {
+                isEditing -> {
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { draftText = it },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(10.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = FolioMonoFamily,
+                            lineHeight = 22.sp
+                        )
+                    )
+                }
+                showFormattedMarkdown -> {
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(18.dp)
-                    )
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    ) {
+                        MarkdownDocumentView(markdown = loaded)
+                    }
+                }
+                else -> {
+                    SelectionContainer {
+                        Text(
+                            text = loaded.ifBlank { "（空文档）" },
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FolioMonoFamily,
+                                lineHeight = 23.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(18.dp)
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FormatTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            color = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

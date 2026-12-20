@@ -381,13 +381,15 @@ fun FileThumbnailContent(
     val context = LocalContext.current
     when (file.category) {
         FileCategory.IMAGE -> {
-            val modelData: Any? = file.localPath?.let { File(it) } ?: file.contentUri
+            val request = remember(file.id, compact) {
+                ImageRequest.Builder(context)
+                    .data(file.localPath?.let { File(it) } ?: file.contentUri)
+                    .size(if (compact) 160 else 360)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(modelData)
-                    .size(if (compact) 180 else 480)
-                    .crossfade(true)
-                    .build(),
+                model = request,
                 contentDescription = file.name,
                 contentScale = ContentScale.Crop,
                 modifier = modifier
@@ -401,7 +403,7 @@ fun FileThumbnailContent(
                     localPath = file.localPath,
                     contentUri = file.contentUri,
                     pageIndex = 0,
-                    targetWidthPx = if (compact) 160 else 420
+                    targetWidthPx = if (compact) 150 else 340
                 )
             }
             if (pageBitmap != null) {
@@ -492,6 +494,9 @@ fun FileThumbnailContent(
         FileCategory.TEXT -> {
             val snippet = file.textPreviewSnippet
             if (!snippet.isNullOrBlank() && !compact) {
+                val lines = remember(snippet) {
+                    snippet.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(5)
+                }
                 Box(
                     modifier = modifier
                         .background(Color(0xFFF6F8FB))
@@ -503,15 +508,27 @@ fun FileThumbnailContent(
                         color = Color.White,
                         border = BorderStroke(0.5.dp, Color(0xFFE5E9F0))
                     ) {
-                        Text(
-                            text = snippet.replace("#", "").trim(),
-                            fontSize = 9.sp,
-                            lineHeight = 13.sp,
-                            color = Color(0xFF303744),
-                            maxLines = 7,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(8.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            lines.forEach { rawLine ->
+                                val isHeading = rawLine.startsWith("#")
+                                val cleanLine = rawLine
+                                    .replace(Regex("^#{1,6}\\s*"), "")
+                                    .replace(Regex("^[-*+]\\s+"), "• ")
+                                    .replace("**", "")
+                                Text(
+                                    text = cleanLine,
+                                    fontSize = if (isHeading) 9.5.sp else 8.5.sp,
+                                    lineHeight = if (isHeading) 12.sp else 11.5.sp,
+                                    fontWeight = if (isHeading) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isHeading) Color(0xFF14171F) else Color(0xFF47505E),
+                                    maxLines = if (isHeading) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             } else {

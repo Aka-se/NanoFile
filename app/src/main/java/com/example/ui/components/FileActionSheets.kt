@@ -216,11 +216,14 @@ fun NodeActionBottomSheet(
 @Composable
 fun CreateAndImportSheet(
     currentFolderName: String,
+    hasAllFilesAccess: Boolean,
     onDismiss: () -> Unit,
     onCreateFolder: () -> Unit,
     onCreateNote: () -> Unit,
     onImportPhotos: () -> Unit,
     onImportFiles: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    onOpenDeviceStorage: () -> Unit,
     onMountDeviceFolder: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
@@ -254,14 +257,14 @@ fun CreateAndImportSheet(
             )
             SheetActionRow(
                 icon = Icons.AutoMirrored.Rounded.NoteAdd,
-                label = "新建文本文档 (.md)",
-                subtitle = "快速记录项目备忘或说明",
+                label = "新建 Markdown 文档 (.md)",
+                subtitle = "支持标题、列表、表格等排版预览",
                 onClick = onCreateNote
             )
             SheetActionRow(
                 icon = Icons.Rounded.PhotoLibrary,
                 label = "从相册导入图片",
-                subtitle = "使用系统安全照片选择器，无需多余权限",
+                subtitle = "快速复制照片到当前目录",
                 onClick = {
                     onDismiss()
                     onImportPhotos()
@@ -270,7 +273,7 @@ fun CreateAndImportSheet(
             SheetActionRow(
                 icon = Icons.Rounded.UploadFile,
                 label = "从手机导入文件 (PDF/表格/文档)",
-                subtitle = "将本机资料复制到当前项目目录",
+                subtitle = "将本机资料复制到当前目录",
                 onClick = {
                     onDismiss()
                     onImportFiles()
@@ -281,11 +284,33 @@ fun CreateAndImportSheet(
                 color = folioColors.hairline,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
+            if (hasAllFilesAccess) {
+                SheetActionRow(
+                    icon = Icons.Rounded.PhoneAndroid,
+                    label = "浏览手机完整内部存储",
+                    subtitle = "直接访问 Download、Documents、相册与全部目录",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        onDismiss()
+                        onOpenDeviceStorage()
+                    }
+                )
+            } else {
+                SheetActionRow(
+                    icon = Icons.Rounded.PhoneAndroid,
+                    label = "开启手机完整目录访问权限",
+                    subtitle = "一键解锁三星内部存储与下载目录的高速访问",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        onDismiss()
+                        onRequestAllFilesAccess()
+                    }
+                )
+            }
             SheetActionRow(
-                icon = Icons.Rounded.PhoneAndroid,
-                label = "挂载手机本机目录",
-                subtitle = "直接浏览三星手机内的 Downloads / Documents 等真实文件夹",
-                tint = MaterialTheme.colorScheme.primary,
+                icon = Icons.Rounded.Folder,
+                label = "通过 SAF 额外挂载外部/SD卡目录",
+                subtitle = "适用于外接 U 盘或 SD 卡特定路径",
                 onClick = {
                     onDismiss()
                     onMountDeviceFolder()

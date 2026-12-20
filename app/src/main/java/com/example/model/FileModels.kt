@@ -7,8 +7,16 @@ import java.util.Locale
 
 enum class StorageSource {
     WORKSPACE,
+    DEVICE_STORAGE,
     SAF_MOUNT
 }
+
+data class StorageShortcut(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val path: String
+)
 
 enum class FileCategory(val label: String) {
     ALL("全部"),

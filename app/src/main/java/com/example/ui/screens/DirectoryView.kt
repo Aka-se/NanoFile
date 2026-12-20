@@ -18,18 +18,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,18 +49,16 @@ import androidx.compose.ui.unit.sp
 import com.example.model.DirectoryTreeEntry
 import com.example.model.FileNode
 import com.example.model.MountedFolder
+import com.example.model.StorageShortcut
 import com.example.model.StorageSource
 import com.example.ui.components.FrostedFolderCard
 import com.example.ui.components.MiniFolderPeekStrip
 import com.example.ui.theme.LocalFolioColors
 
-/**
- * Directory Structure View (shares the exact same currentFolderId as Content View).
- * Gives users crystal-clear spatial orientation across deep folders, pinned projects,
- * recent paths, mounted Samsung device folders, and live mini-thumbnail previews per folder.
- */
 @Composable
 fun DirectoryView(
+    hasAllFilesAccess: Boolean,
+    deviceShortcuts: List<StorageShortcut>,
     treeEntries: List<DirectoryTreeEntry>,
     pinnedNodes: List<FileNode>,
     recentNodes: List<FileNode>,
@@ -67,6 +66,7 @@ fun DirectoryView(
     mountedFolders: List<MountedFolder>,
     currentFolderId: String,
     pinnedIds: Set<String>,
+    onRequestAllFilesAccess: () -> Unit,
     onSelectFolder: (folderId: String, switchToContent: Boolean) -> Unit,
     onToggleExpand: (String) -> Unit,
     onMountDeviceFolder: () -> Unit,
@@ -83,7 +83,131 @@ fun DirectoryView(
         contentPadding = PaddingValues(top = 14.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Pinned Quick-Access Projects (with frosted peek previews)
+        // 1. Samsung Internal Storage Full Access Card or Instant Local Shortcuts
+        item(key = "device_storage_section") {
+            if (!hasAllFilesAccess) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LockOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "开启手机完整本机目录访问",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "授权后可直接高速浏览三星内部存储、Download、Documents、DCIM 与所有自定义项目文件夹，告别逐个挂载与卡顿。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onRequestAllFilesAccess,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("grant_all_files_button")
+                        ) {
+                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("前往开启所有文件访问权限")
+                        }
+                    }
+                }
+            } else if (deviceShortcuts.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionLabelRow(
+                        title = "本机存储直达",
+                        subtitle = "已开启全盘高速访问",
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(deviceShortcuts, key = { it.id }) { shortcut ->
+                            val isActive = shortcut.id == currentFolderId
+                            Surface(
+                                modifier = Modifier
+                                    .width(132.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onSelectFolder(shortcut.id, true) }
+                                    .testTag("device_shortcut_${shortcut.title}"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else folioColors.hairline
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (shortcut.title == "内部存储") Icons.Rounded.Storage else Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = shortcut.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = shortcut.subtitle,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                        color = folioColors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Pinned Quick-Access Projects (with frosted peek previews)
         if (pinnedNodes.isNotEmpty()) {
             item(key = "pinned_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -111,7 +235,7 @@ fun DirectoryView(
             }
         }
 
-        // 2. Recent visited folders (fast jump back without re-navigating)
+        // 3. Recent visited folders
         if (recentNodes.size > 1) {
             item(key = "recent_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -163,7 +287,7 @@ fun DirectoryView(
             }
         }
 
-        // 3. Full Interactive Directory Tree (Workspace + Mounted Samsung SAF Folders)
+        // 4. Full Interactive Directory Tree
         item(key = "tree_header") {
             Row(
                 modifier = Modifier
@@ -185,29 +309,28 @@ fun DirectoryView(
                     )
                 }
 
-                // Zero-permission SAF folder mount trigger
                 Surface(
                     onClick = onMountDeviceFolder,
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    color = folioColors.surfaceSubtle,
+                    border = BorderStroke(0.8.dp, folioColors.hairline),
                     modifier = Modifier.testTag("mount_device_folder_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PhoneAndroid,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "挂载手机目录",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary
+                            text = "SAF 挂载",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -245,7 +368,7 @@ fun DirectoryView(
             }
         }
 
-        // 4. Mounted External Folders management (if any mounted via SAF)
+        // 5. Mounted External Folders management
         if (mountedFolders.isNotEmpty()) {
             item(key = "mounted_manage_section") {
                 Column(
@@ -253,8 +376,8 @@ fun DirectoryView(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SectionLabelRow(
-                        title = "已挂载的本机目录",
-                        subtitle = "通过系统安全授权访问"
+                        title = "已额外挂载的目录",
+                        subtitle = "SAF 授权目录"
                     )
                     mountedFolders.forEach { mount ->
                         Surface(
@@ -298,13 +421,13 @@ fun DirectoryView(
             }
         }
 
-        // 5. Visual Peek of Subfolders inside the currently selected directory
+        // 6. Visual Peek of Subfolders inside the currently selected directory
         if (currentSubfolders.isNotEmpty()) {
             item(key = "current_subfolders_peek") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionLabelRow(
                         title = "当前目录下的子文件夹",
-                        subtitle = "共 ${currentSubfolders.size} 个，预览内容再进入",
+                        subtitle = "共 ${currentSubfolders.size} 个",
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                     LazyRow(
@@ -352,7 +475,6 @@ private fun DirectoryTreeRow(
             .testTag("tree_row_${entry.node.name}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Expand / Collapse button (48.dp touch target)
         if (entry.hasSubfolders) {
             IconButton(
                 onClick = onToggleExpand,
@@ -369,7 +491,6 @@ private fun DirectoryTreeRow(
             Spacer(modifier = Modifier.width(34.dp))
         }
 
-        // Folder icon
         Box(
             modifier = Modifier
                 .size(30.dp)
@@ -382,6 +503,7 @@ private fun DirectoryTreeRow(
         ) {
             Icon(
                 imageVector = when {
+                    entry.node.source == StorageSource.DEVICE_STORAGE && entry.depth == 0 -> Icons.Rounded.Storage
                     entry.node.source == StorageSource.SAF_MOUNT && entry.depth == 0 -> Icons.Rounded.PhoneAndroid
                     entry.isCurrent -> Icons.Rounded.FolderOpen
                     else -> Icons.Rounded.Folder
@@ -394,7 +516,6 @@ private fun DirectoryTreeRow(
 
         Spacer(modifier = Modifier.width(10.dp))
 
-        // Name & content breakdown
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -417,7 +538,8 @@ private fun DirectoryTreeRow(
                 }
             }
             Text(
-                text = entry.node.folderSummary?.breakdownText() ?: "目录",
+                text = entry.node.folderSummary?.breakdownText()
+                    ?: if (entry.node.source == StorageSource.DEVICE_STORAGE) "本机存储目录" else "目录",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                 color = folioColors.inkMuted,
                 maxLines = 1,
@@ -425,7 +547,6 @@ private fun DirectoryTreeRow(
             )
         }
 
-        // Live mini thumbnail strip so you recognize folder contents right inside the tree!
         if (peeks.isNotEmpty()) {
             Spacer(modifier = Modifier.width(6.dp))
             MiniFolderPeekStrip(peeks = peeks.take(2))
@@ -433,7 +554,6 @@ private fun DirectoryTreeRow(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // Direct jump to Content View for this folder
         Surface(
             modifier = Modifier
                 .minimumInteractiveComponentSize()

@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
-import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NorthEast
@@ -38,8 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
@@ -53,11 +49,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -111,9 +105,10 @@ private fun buildFolderPocketPath(
 }
 
 /**
- * Signature macOS-minimalist frosted glass folder card.
- * Features a true optically blurred translucent glass front pocket over fanned real
- * content previews, studio drop shadow, and crisp glass specular rims on a high-white canvas.
+ * High-performance 120Hz macOS-minimalist frosted glass folder card.
+ * Renders each peek preview ONCE (no double image loading or heavy per-frame RenderEffect blur),
+ * layered behind a crisp translucent frosted-acrylic glass pocket with studio drop shadow
+ * and luminous beveled specular rims.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -128,22 +123,11 @@ fun FrostedFolderCard(
     val folioColors = LocalFolioColors.current
     val summary = folder.folderSummary
     val peeks = summary?.peekItems.orEmpty()
-    val density = LocalDensity.current
 
-    val totalPocketBoxHeight = 124.dp
-    val pocketTopOffset = 44.dp
+    val totalPocketBoxHeight = 122.dp
+    val pocketTopOffset = 43.dp
     val pocketCornerRadius = 15.dp
     val pocketTabDrop = 13.dp
-
-    val pocketShape = remember(density) {
-        val topPx = with(density) { pocketTopOffset.toPx() }
-        val rPx = with(density) { pocketCornerRadius.toPx() }
-        val dropPx = with(density) { pocketTabDrop.toPx() }
-        GenericShape { size, _ ->
-            addPath(buildFolderPocketPath(size, topPx, rPx, dropPx))
-        }
-    }
-
     val hasPhotoPeek = peeks.any { it.category == FileCategory.IMAGE }
 
     Surface(
@@ -176,67 +160,79 @@ fun FrostedFolderCard(
                 .padding(horizontal = 10.dp, vertical = 11.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Frosted Glass Folder Visual Stack
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(totalPocketBoxHeight),
                 contentAlignment = Alignment.BottomCenter
             ) {
-                // Layer 1: Sharp back folder shell + sharp fanned real content cards
-                FolderInteriorLayer(
-                    peeks = peeks,
-                    folderBackColor = folioColors.folderBack,
-                    modifier = Modifier.fillMaxSize()
+                // Single-pass back folder plate + 3 fanned content previews (zero duplication!)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.90f)
+                        .height(92.dp)
+                        .padding(bottom = 5.dp)
+                        .align(Alignment.BottomCenter)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0xFFD6DEE9), folioColors.folderBack)
+                            )
+                        )
                 )
 
-                // Layer 2: Soft multi-step studio drop shadow underneath the glass pocket
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = 1.dp)
-                ) {
-                    val topPx = pocketTopOffset.toPx()
-                    val rPx = pocketCornerRadius.toPx()
-                    val dropPx = pocketTabDrop.toPx()
-                    val shadowPath = buildFolderPocketPath(size, topPx, rPx, dropPx)
+                if (peeks.isNotEmpty()) {
+                    val leftPeek = peeks.getOrNull(1)
+                    val centerPeek = peeks.getOrNull(0)
+                    val rightPeek = peeks.getOrNull(2)
 
-                    // Diffused ambient shadow rings (works crisply on every Android API level)
-                    translate(top = 6.dp.toPx()) {
-                        drawPath(shadowPath, color = Color(0x0D141C2B))
+                    if (leftPeek != null) {
+                        PeekMiniCard(
+                            item = leftPeek,
+                            modifier = Modifier
+                                .size(width = 60.dp, height = 86.dp)
+                                .align(Alignment.TopCenter)
+                                .offset(x = (-32).dp, y = 10.dp)
+                                .rotate(-9f)
+                        )
                     }
-                    translate(top = 3.5.dp.toPx()) {
-                        drawPath(shadowPath, color = Color(0x14141C2B))
+                    if (rightPeek != null) {
+                        PeekMiniCard(
+                            item = rightPeek,
+                            modifier = Modifier
+                                .size(width = 60.dp, height = 86.dp)
+                                .align(Alignment.TopCenter)
+                                .offset(x = 32.dp, y = 12.dp)
+                                .rotate(9f)
+                        )
                     }
-                    translate(top = 1.5.dp.toPx()) {
-                        drawPath(shadowPath, color = Color(0x1A141C2B))
+                    if (centerPeek != null) {
+                        PeekMiniCard(
+                            item = centerPeek,
+                            modifier = Modifier
+                                .size(width = 72.dp, height = 96.dp)
+                                .align(Alignment.TopCenter)
+                                .offset(y = 2.dp)
+                        )
                     }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 66.dp, height = 80.dp)
+                            .align(Alignment.TopCenter)
+                            .offset(y = 14.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color(0xFFF3F6FA))
+                            .border(1.dp, Color(0xFFD9E0EB), RoundedCornerShape(9.dp))
+                    )
                 }
 
-                // Layer 3: Real Frosted Glass Pocket (clips GPU-blurred interior + acrylic glass shader)
+                // Single lightweight Canvas frosted-acrylic glass pocket + diffused drop shadow (< 0.1ms)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = 4.dp)
-                        .clip(pocketShape)
+                        .padding(bottom = 2.dp)
                 ) {
-                    // 3a: Real optically blurred replica of the fanned cards & back plate behind the glass!
-                    FolderInteriorLayer(
-                        peeks = peeks,
-                        folderBackColor = folioColors.folderBack,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    Modifier.blur(16.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    )
-
-                    // 3b: Translucent frosted acrylic glass gradient, specular sheen & dual beveled rims
-                    val isModernBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val topPx = pocketTopOffset.toPx()
                         val rPx = pocketCornerRadius.toPx()
@@ -244,64 +240,61 @@ fun FrostedFolderCard(
                         val fullPath = buildFolderPocketPath(size, topPx, rPx, dropPx)
                         val innerPath = buildFolderPocketPath(size, topPx, rPx, dropPx, insetPx = 1.1.dp.toPx())
 
-                        // Translucent frosted glass body: keeps center airy so blurred photos glow through,
-                        // with luminous bright milky edges like real frosted acrylic on white!
-                        val frostStops = if (isModernBlur) {
-                            arrayOf(
-                                0.00f to Color(0xB3FFFFFF),
-                                0.28f to Color(0x6CEEF2F8),
-                                0.65f to Color(0x8CE6ECF5),
-                                0.88f to Color(0xD4F8FAFD),
-                                1.00f to Color(0xF0FFFFFF)
-                            )
-                        } else {
-                            arrayOf(
-                                0.00f to Color(0xCCFFFFFF),
-                                0.35f to Color(0x9CE8EEF6),
-                                0.72f to Color(0xBDE4EBF4),
-                                1.00f to Color(0xF2FFFFFF)
-                            )
+                        // Soft diffused studio shadow beneath pocket
+                        translate(top = 5.dp.toPx()) {
+                            drawPath(fullPath, color = Color(0x0D141C2B))
                         }
+                        translate(top = 2.5.dp.toPx()) {
+                            drawPath(fullPath, color = Color(0x16141C2B))
+                        }
+
+                        // Translucent frosted acrylic glass wash letting real thumbnail colors softly glow through
                         drawPath(
                             path = fullPath,
                             brush = Brush.verticalGradient(
-                                colorStops = frostStops,
+                                colorStops = arrayOf(
+                                    0.00f to Color(0xB8FFFFFF),
+                                    0.26f to Color(0x75EDF2F9),
+                                    0.62f to Color(0x9AE4EBF5),
+                                    0.86f to Color(0xDCF7F9FC),
+                                    1.00f to Color(0xF5FFFFFF)
+                                ),
                                 startY = topPx,
                                 endY = size.height
                             )
                         )
 
-                        // Subtle diagonal glass specular reflection band
+                        // Diagonal glass specular light sweep
                         drawPath(
                             path = fullPath,
                             brush = Brush.linearGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.48f),
+                                    Color.White.copy(alpha = 0.52f),
                                     Color.Transparent,
-                                    Color(0x2299ABC7),
-                                    Color.White.copy(alpha = 0.32f)
+                                    Color(0x2899ACC9),
+                                    Color.White.copy(alpha = 0.34f)
                                 ),
                                 start = Offset(0f, topPx),
                                 end = Offset(size.width, size.height)
                             )
                         )
 
-                        // Inner crisp white luminous bevel highlight
+                        // Inner crisp white beveled glass rim
                         drawPath(
                             path = innerPath,
-                            color = Color.White.copy(alpha = 0.88f),
+                            color = Color.White.copy(alpha = 0.90f),
                             style = Stroke(width = 1.25.dp.toPx())
                         )
 
-                        // Outer delicate frosted-glass silhouette hairline
+                        // Outer delicate frosted silhouette hairline
                         drawPath(
                             path = fullPath,
-                            color = Color(0xFFBAC4D4).copy(alpha = 0.68f),
+                            color = Color(0xFFB5C0D2).copy(alpha = 0.72f),
                             style = Stroke(width = 1.dp.toPx())
                         )
                     }
 
-                    // 3c: Subtle category label inside top-left glass tab
+                    // Folder category tag inside top-left glass tab
                     Text(
                         text = summary?.categoryTag ?: "目录",
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -316,7 +309,6 @@ fun FrostedFolderCard(
                             .padding(start = 12.dp, top = pocketTopOffset + 5.dp)
                     )
 
-                    // Optional pin badge bottom-left
                     if (isPinned) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
@@ -329,7 +321,6 @@ fun FrostedFolderCard(
                         )
                     }
 
-                    // Signature circular arrow button bottom-right (matches Reference Image 1 & 2!)
                     val useDarkBadge = isPinned || isHighlighted || hasPhotoPeek
                     Surface(
                         modifier = Modifier
@@ -337,7 +328,7 @@ fun FrostedFolderCard(
                             .padding(end = 9.dp, bottom = 8.dp)
                             .size(25.dp),
                         shape = CircleShape,
-                        color = if (useDarkBadge) Color(0xFF1D222C) else Color.White.copy(alpha = 0.88f),
+                        color = if (useDarkBadge) Color(0xFF1D222C) else Color.White.copy(alpha = 0.90f),
                         border = if (useDarkBadge) {
                             BorderStroke(1.dp, Color.White.copy(alpha = 0.7f))
                         } else {
@@ -358,7 +349,6 @@ fun FrostedFolderCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Folder name
             Text(
                 text = folder.name,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -369,95 +359,12 @@ fun FrostedFolderCard(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // Folder content breakdown
             Text(
                 text = summary?.breakdownText() ?: "目录",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                 color = folioColors.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-/**
- * Shared interior stack (folder backing + 3 fanned content cards).
- * Rendered once sharp behind the glass pocket, and once GPU-blurred inside the glass pocket clip!
- */
-@Composable
-private fun FolderInteriorLayer(
-    peeks: List<FolderPeekItem>,
-    folderBackColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        // Soft cool-slate folder backing silhouette with layered depth
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .height(94.dp)
-                .padding(bottom = 5.dp)
-                .align(Alignment.BottomCenter)
-                .clip(RoundedCornerShape(14.dp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFFD6DEE9),
-                            folderBackColor
-                        )
-                    )
-                )
-        )
-
-        // Fanned real content preview cards peeking above the frosted glass lip AND extending behind it
-        if (peeks.isNotEmpty()) {
-            val leftPeek = peeks.getOrNull(1)
-            val centerPeek = peeks.getOrNull(0)
-            val rightPeek = peeks.getOrNull(2)
-
-            if (leftPeek != null) {
-                PeekMiniCard(
-                    item = leftPeek,
-                    modifier = Modifier
-                        .size(width = 62.dp, height = 88.dp)
-                        .align(Alignment.TopCenter)
-                        .offset(x = (-33).dp, y = 10.dp)
-                        .rotate(-9f)
-                )
-            }
-            if (rightPeek != null) {
-                PeekMiniCard(
-                    item = rightPeek,
-                    modifier = Modifier
-                        .size(width = 62.dp, height = 88.dp)
-                        .align(Alignment.TopCenter)
-                        .offset(x = 33.dp, y = 12.dp)
-                        .rotate(9f)
-                )
-            }
-            if (centerPeek != null) {
-                PeekMiniCard(
-                    item = centerPeek,
-                    modifier = Modifier
-                        .size(width = 74.dp, height = 98.dp)
-                        .align(Alignment.TopCenter)
-                        .offset(y = 2.dp)
-                )
-            }
-        } else {
-            // Clean empty sheet silhouette
-            Box(
-                modifier = Modifier
-                    .size(width = 68.dp, height = 82.dp)
-                    .align(Alignment.TopCenter)
-                    .offset(y = 14.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xFFF3F6FA))
-                    .border(1.dp, Color(0xFFD9E0EB), RoundedCornerShape(9.dp))
             )
         }
     }
@@ -476,20 +383,22 @@ fun PeekMiniCard(
 
     Surface(
         modifier = modifier
-            .shadow(4.dp, shape, ambientColor = Color.Black.copy(alpha = 0.16f), spotColor = Color.Black.copy(alpha = 0.16f)),
+            .shadow(3.dp, shape, ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.14f)),
         shape = shape,
         color = Color.White,
-        border = BorderStroke(1.8.dp, Color.White)
+        border = BorderStroke(1.6.dp, Color.White)
     ) {
         when (item.category) {
             FileCategory.IMAGE -> {
-                val modelData: Any? = item.localPath?.let { File(it) } ?: item.contentUri
+                val request = remember(item.id) {
+                    ImageRequest.Builder(context)
+                        .data(item.localPath?.let { File(it) } ?: item.contentUri)
+                        .size(180)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(modelData)
-                        .size(240)
-                        .crossfade(true)
-                        .build(),
+                    model = request,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -503,7 +412,7 @@ fun PeekMiniCard(
                         localPath = item.localPath,
                         contentUri = item.contentUri,
                         pageIndex = 0,
-                        targetWidthPx = 200
+                        targetWidthPx = 160
                     )
                 }
                 if (pdfBmp != null) {
@@ -531,7 +440,7 @@ fun PeekMiniCard(
             }
             else -> {
                 MiniDocSheetPlaceholder(
-                    badge = "DOC",
+                    badge = if (item.name.endsWith(".md", true)) "MD" else "DOC",
                     badgeColor = FolioTextTint,
                     badgeBg = FolioTextSoft,
                     snippet = item.snippet
@@ -591,7 +500,7 @@ private fun MiniDocSheetPlaceholder(
             }
         } else if (!snippet.isNullOrBlank()) {
             Text(
-                text = snippet.replace("#", "").trim(),
+                text = snippet.replace(Regex("^#+\\s*", RegexOption.MULTILINE), "").trim(),
                 fontSize = 6.5.sp,
                 lineHeight = 8.5.sp,
                 color = Color(0xFF3E4756),
@@ -612,9 +521,6 @@ private fun MiniDocSheetPlaceholder(
     }
 }
 
-/**
- * Compact horizontal row for folders when viewing in List mode or inside the Directory Tree.
- */
 @Composable
 fun MiniFolderPeekStrip(
     peeks: List<FolderPeekItem>,

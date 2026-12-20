@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -26,11 +30,12 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,9 +43,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,10 +63,15 @@ import com.example.model.FileNode
 import com.example.model.MountedFolder
 import com.example.model.StorageShortcut
 import com.example.model.StorageSource
-import com.example.ui.components.FrostedFolderCard
-import com.example.ui.components.MiniFolderPeekStrip
 import com.example.ui.theme.LocalFolioColors
 
+/**
+ * Compact, macOS Finder-inspired Directory Tree view:
+ * - Slim top strips for storage shortcuts & pinned/recent folders so 80%+ of the viewport is the clean tree
+ * - Narrow single-line virtualized tree rows (no redundant "本机存储目录" subtitles)
+ * - Auto-scrolls directly to the currently active folder when entering Directory view
+ * - Double-tapping the bottom "目录" tab smoothly glides back to the top
+ */
 @Composable
 fun DirectoryView(
     hasAllFilesAccess: Boolean,
@@ -62,10 +79,10 @@ fun DirectoryView(
     treeEntries: List<DirectoryTreeEntry>,
     pinnedNodes: List<FileNode>,
     recentNodes: List<FileNode>,
-    currentSubfolders: List<FileNode>,
     mountedFolders: List<MountedFolder>,
     currentFolderId: String,
-    pinnedIds: Set<String>,
+    locateCurrentSignal: Int,
+    scrollToTopSignal: Int,
     onRequestAllFilesAccess: () -> Unit,
     onSelectFolder: (folderId: String, switchToContent: Boolean) -> Unit,
     onToggleExpand: (String) -> Unit,
@@ -75,208 +92,142 @@ fun DirectoryView(
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+
+    // Merge pinned + recent into one compact deduplicated pill strip
+    val quickHistoryPills = remember(pinnedNodes, recentNodes) {
+        val seen = HashSet<String>()
+        buildList {
+            for (pin in pinnedNodes) {
+                if (seen.add(pin.id)) add(pin to true)
+            }
+            for (rec in recentNodes) {
+                if (seen.add(rec.id)) add(rec to false)
+            }
+        }.take(10)
+    }
+
+    // Calculate how many header items precede treeEntries inside the LazyColumn
+    val hasShortcutsOrBanner = !hasAllFilesAccess || deviceShortcuts.isNotEmpty()
+    val hasHistoryStrip = quickHistoryPills.isNotEmpty()
+    val treeStartIndex = (if (hasShortcutsOrBanner) 1 else 0) + (if (hasHistoryStrip) 1 else 0) + 1 // +1 for tree_header
+
+    // Auto-scroll right to the current active folder once per locate signal (won't yank when expanding other folders)
+    var lastLocatedSignal by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(locateCurrentSignal, treeEntries, currentFolderId) {
+        if (locateCurrentSignal == lastLocatedSignal) return@LaunchedEffect
+        if (treeEntries.isEmpty() || currentFolderId.isBlank()) return@LaunchedEffect
+        val matchIdx = treeEntries.indexOfFirst { it.node.id == currentFolderId }
+        if (matchIdx >= 0) {
+            lastLocatedSignal = locateCurrentSignal
+            val targetLazyIndex = treeStartIndex + matchIdx
+            val topContextOffsetPx = with(density) { -110.dp.roundToPx() }
+            listState.animateScrollToItem(targetLazyIndex, topContextOffsetPx)
+        }
+    }
+
+    // Double-tap on bottom "目录" dock tab smoothly returns to top
+    LaunchedEffect(scrollToTopSignal) {
+        if (scrollToTopSignal > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("directory_view_list"),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // 1. Samsung Internal Storage Full Access Card or Instant Local Shortcuts
-        item(key = "device_storage_section") {
-            if (!hasAllFilesAccess) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+        // 1. Ultra-compact storage shortcut pills OR slim permission unlock strip
+        if (hasShortcutsOrBanner) {
+            item(key = "compact_shortcuts_bar") {
+                if (!hasAllFilesAccess) {
+                    Surface(
+                        onClick = onRequestAllFilesAccess,
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("grant_all_files_button")
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LockOpen,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "开启手机完整本机目录访问",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Text(
-                                    text = "授权后可直接高速浏览三星内部存储、Download、Documents、DCIM 与所有自定义项目文件夹，告别逐个挂载与卡顿。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onRequestAllFilesAccess,
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("grant_all_files_button")
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("前往开启所有文件访问权限")
+                            Icon(
+                                imageVector = Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "开启手机完整内部存储与 Download 访问",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "去开启",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
-                }
-            } else if (deviceShortcuts.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionLabelRow(
-                        title = "本机存储直达",
-                        subtitle = "已开启全盘高速访问",
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
+                } else {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        items(deviceShortcuts, key = { it.id }) { shortcut ->
+                        items(deviceShortcuts, key = { "sc_${it.id}" }) { shortcut ->
                             val isActive = shortcut.id == currentFolderId
                             Surface(
                                 modifier = Modifier
-                                    .width(132.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(11.dp))
                                     .clickable { onSelectFolder(shortcut.id, true) }
                                     .testTag("device_shortcut_${shortcut.title}"),
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (isActive) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
-                                    1.dp,
-                                    if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else folioColors.hairline
-                                )
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (shortcut.title == "内部存储") Icons.Rounded.Storage else Icons.Rounded.Folder,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = shortcut.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = shortcut.subtitle,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                                        color = folioColors.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Pinned Quick-Access Projects (with frosted peek previews)
-        if (pinnedNodes.isNotEmpty()) {
-            item(key = "pinned_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionLabelRow(
-                        title = "置顶项目",
-                        subtitle = "${pinnedNodes.size} 个常用目录",
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(pinnedNodes, key = { it.id }) { pin ->
-                            FrostedFolderCard(
-                                folder = pin,
-                                isPinned = true,
-                                isHighlighted = pin.id == currentFolderId,
-                                onClick = { onSelectFolder(pin.id, true) },
-                                onLongClick = { onFolderLongClick(pin) },
-                                modifier = Modifier.width(156.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Recent visited folders
-        if (recentNodes.size > 1) {
-            item(key = "recent_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionLabelRow(
-                        title = "最近访问",
-                        subtitle = "一键回到相邻目录",
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(recentNodes, key = { it.id }) { recent ->
-                            val isActive = recent.id == currentFolderId
-                            Surface(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectFolder(recent.id, true) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer else folioColors.surfaceSubtle,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else folioColors.hairline
+                                    0.8.dp,
+                                    if (isActive) MaterialTheme.colorScheme.onBackground else folioColors.hairline
                                 )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Schedule,
+                                        imageVector = if (shortcut.title == "内部存储") Icons.Rounded.Storage else Icons.Rounded.Folder,
                                         contentDescription = null,
-                                        tint = if (isActive) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                                        tint = if (isActive) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = recent.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        text = shortcut.title,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp
+                                        ),
+                                        color = if (isActive) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1
                                     )
                                 }
@@ -287,52 +238,108 @@ fun DirectoryView(
             }
         }
 
-        // 4. Full Interactive Directory Tree
+        // 2. Single slim strip for pinned + recent folders (occupies only ~36dp!)
+        if (hasHistoryStrip) {
+            item(key = "compact_history_strip") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(quickHistoryPills, key = { (node, _) -> "hist_${node.id}" }) { (node, isPinned) ->
+                        val isActive = node.id == currentFolderId
+                        Surface(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .combinedClickable(
+                                    onClick = { onSelectFolder(node.id, true) },
+                                    onLongClick = { onFolderLongClick(node) }
+                                ),
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isActive) MaterialTheme.colorScheme.primaryContainer else folioColors.surfaceSubtle,
+                            border = BorderStroke(
+                                0.7.dp,
+                                if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else folioColors.hairline.copy(alpha = 0.8f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = if (isPinned || isActive) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = node.name,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Slim Directory Tree Header
         item(key = "tree_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(start = 16.dp, end = 14.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = "全部目录树",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "目录结构",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "点目录同步定位 · 点右侧直达内容",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "双击底部「目录」回顶",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         color = folioColors.inkMuted
                     )
                 }
 
                 Surface(
                     onClick = if (hasAllFilesAccess) onMountDeviceFolder else onRequestAllFilesAccess,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = if (hasAllFilesAccess) folioColors.surfaceSubtle else MaterialTheme.colorScheme.primaryContainer,
                     border = BorderStroke(
-                        0.8.dp,
+                        0.75.dp,
                         if (hasAllFilesAccess) folioColors.hairline else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                     ),
                     modifier = Modifier.testTag("mount_device_folder_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = if (hasAllFilesAccess) Icons.Rounded.PhoneAndroid else Icons.Rounded.LockOpen,
                             contentDescription = null,
                             tint = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = if (hasAllFilesAccess) "外接 SD / U盘" else "开启完整权限",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = if (hasAllFilesAccess) "外接 SD" else "开启权限",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                         )
                     }
@@ -340,70 +347,58 @@ fun DirectoryView(
             }
         }
 
-        item(key = "tree_card") {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, folioColors.hairline)
-            ) {
-                Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                    treeEntries.forEachIndexed { idx, entry ->
-                        DirectoryTreeRow(
-                            entry = entry,
-                            onToggleExpand = { onToggleExpand(entry.node.id) },
-                            onSelectLocation = { onSelectFolder(entry.node.id, false) },
-                            onOpenContent = { onSelectFolder(entry.node.id, true) }
-                        )
-                        if (idx < treeEntries.lastIndex) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = (18 + entry.depth * 18).dp, end = 16.dp)
-                                    .height(0.6.dp)
-                                    .background(folioColors.hairline.copy(alpha = 0.7f))
-                            )
-                        }
-                    }
-                }
-            }
+        // 4. Virtualized, narrow single-line Finder-style tree rows (each row individually scrollable!)
+        itemsIndexed(
+            items = treeEntries,
+            key = { _, entry -> "tree_${entry.node.id}" }
+        ) { idx, entry ->
+            val isFirst = idx == 0
+            val isLast = idx == treeEntries.lastIndex
+            SlimDirectoryTreeRow(
+                entry = entry,
+                isFirst = isFirst,
+                isLast = isLast,
+                onToggleExpand = { onToggleExpand(entry.node.id) },
+                onSelectLocation = { onSelectFolder(entry.node.id, false) },
+                onOpenContent = { onSelectFolder(entry.node.id, true) },
+                onLongClick = { onFolderLongClick(entry.node) }
+            )
         }
 
-        // 5. Mounted External Folders management
+        // 5. Mounted External SAF Folders management (only when mounted)
         if (mountedFolders.isNotEmpty()) {
             item(key = "mounted_manage_section") {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SectionLabelRow(
-                        title = "已额外挂载的目录",
-                        subtitle = "SAF 授权目录"
+                    Text(
+                        text = "已挂载的外接存储",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = folioColors.inkMuted
                     )
                     mountedFolders.forEach { mount ->
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = folioColors.surfaceSubtle,
-                            border = BorderStroke(1.dp, folioColors.hairline)
+                            border = BorderStroke(0.8.dp, folioColors.hairline)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PhoneAndroid,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = mount.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -414,7 +409,7 @@ fun DirectoryView(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = "移除挂载目录",
                                         tint = folioColors.inkMuted,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
@@ -423,87 +418,91 @@ fun DirectoryView(
                 }
             }
         }
-
-        // 6. Visual Peek of Subfolders inside the currently selected directory
-        if (currentSubfolders.isNotEmpty()) {
-            item(key = "current_subfolders_peek") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionLabelRow(
-                        title = "当前目录下的子文件夹",
-                        subtitle = "共 ${currentSubfolders.size} 个",
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(currentSubfolders, key = { it.id }) { folder ->
-                            FrostedFolderCard(
-                                folder = folder,
-                                isPinned = folder.id in pinnedIds,
-                                onClick = { onSelectFolder(folder.id, true) },
-                                onLongClick = { onFolderLongClick(folder) },
-                                modifier = Modifier.width(156.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DirectoryTreeRow(
+private fun SlimDirectoryTreeRow(
     entry: DirectoryTreeEntry,
+    isFirst: Boolean,
+    isLast: Boolean,
     onToggleExpand: () -> Unit,
     onSelectLocation: () -> Unit,
-    onOpenContent: () -> Unit
+    onOpenContent: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
-    val indent = (entry.depth * 18).dp
-    val peeks = entry.node.folderSummary?.peekItems.orEmpty()
+    val indent = (entry.depth.coerceAtMost(6) * 16).dp
+    val rowShape = when {
+        isFirst && isLast -> RoundedCornerShape(16.dp)
+        isFirst -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+        isLast -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+        else -> RoundedCornerShape(0.dp)
+    }
 
-    Row(
+    val rowBg = if (entry.isCurrent) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (entry.isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                else MaterialTheme.colorScheme.surface
-            )
-            .clickable(onClick = onSelectLocation)
-            .padding(start = indent, end = 8.dp, top = 4.dp, bottom = 4.dp)
-            .testTag("tree_row_${entry.node.name}"),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp)
+            .clip(rowShape)
+            .background(rowBg)
     ) {
-        if (entry.hasSubfolders) {
-            IconButton(
-                onClick = onToggleExpand,
-                modifier = Modifier.testTag("tree_expand_${entry.node.name}")
-            ) {
-                Icon(
-                    imageVector = if (entry.isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = if (entry.isExpanded) "收起子目录" else "展开子目录",
-                    tint = folioColors.inkMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        } else {
-            Spacer(modifier = Modifier.width(34.dp))
-        }
-
-        Box(
+        Row(
             modifier = Modifier
-                .size(30.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(
-                    if (entry.isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    else folioColors.surfaceSubtle
-                ),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .height(44.dp)
+                .combinedClickable(
+                    onClick = onOpenContent,
+                    onLongClick = onLongClick
+                )
+                .padding(start = 6.dp + indent, end = 8.dp)
+                .testTag("tree_row_${entry.node.name}"),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            // Left active location bar for instant visual anchoring
+            if (entry.isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(20.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+            }
+
+            // Expand/Collapse chevron (48dp touch target via minimumInteractiveComponentSize)
+            if (entry.hasSubfolders) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleExpand)
+                        .testTag("tree_expand_${entry.node.name}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (entry.isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = if (entry.isExpanded) "收起子目录" else "展开子目录",
+                        tint = if (entry.isCurrent) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(24.dp))
+            }
+
+            Spacer(modifier = Modifier.width(2.dp))
+
+            // Clean compact folder icon (no bulky background box)
             Icon(
                 imageVector = when {
                     entry.node.source == StorageSource.DEVICE_STORAGE && entry.depth == 0 -> Icons.Rounded.Storage
@@ -512,91 +511,91 @@ private fun DirectoryTreeRow(
                     else -> Icons.Rounded.Folder
                 },
                 contentDescription = null,
-                tint = if (entry.isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
+                tint = when {
+                    entry.isCurrent -> MaterialTheme.colorScheme.primary
+                    entry.depth == 0 -> MaterialTheme.colorScheme.onSurface
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                },
+                modifier = Modifier.size(17.dp)
             )
-        }
 
-        Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = entry.node.name,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = if (entry.isCurrent || entry.depth == 0) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (entry.isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+            // Single-line crisp folder title (no redundant "本机存储目录" clutter!)
+            Text(
+                text = entry.node.name,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = when {
+                        entry.isCurrent -> FontWeight.SemiBold
+                        entry.depth == 0 -> FontWeight.SemiBold
+                        else -> FontWeight.Normal
+                    },
+                    fontSize = 14.sp
+                ),
+                color = if (entry.isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            if (entry.isPinned) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = "已置顶",
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .size(12.dp)
                 )
-                if (entry.isPinned) {
+            }
+
+            // Quiet inline count only if cached in RAM
+            val totalItems = entry.node.folderSummary?.totalItems
+            if (totalItems != null && totalItems > 0) {
+                Text(
+                    text = "$totalItems",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = if (entry.isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else folioColors.inkMuted,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
+
+            if (entry.isCurrent) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = "当前所在目录",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else {
+                Spacer(modifier = Modifier.width(4.dp))
+                // Compact tap target to stay in tree & highlight location without leaving tree
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onSelectLocation)
+                        .testTag("tree_open_content_${entry.node.name}"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = "已置顶",
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
-                        modifier = Modifier.size(12.dp)
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "进入目录",
+                        tint = folioColors.inkMuted.copy(alpha = 0.65f),
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
-            Text(
-                text = entry.node.folderSummary?.breakdownText()
-                    ?: if (entry.node.source == StorageSource.DEVICE_STORAGE) "本机存储目录" else "目录",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = folioColors.inkMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        }
+
+        if (!isLast) {
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = folioColors.hairline.copy(alpha = 0.65f),
+                modifier = Modifier.padding(start = (36 + entry.depth.coerceAtMost(6) * 16).dp, end = 12.dp)
             )
         }
-
-        if (peeks.isNotEmpty()) {
-            Spacer(modifier = Modifier.width(6.dp))
-            MiniFolderPeekStrip(peeks = peeks.take(2))
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Surface(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onOpenContent)
-                .testTag("tree_open_content_${entry.node.name}"),
-            shape = RoundedCornerShape(10.dp),
-            color = if (entry.isCurrent) MaterialTheme.colorScheme.primary else folioColors.surfaceSubtle
-        ) {
-            Text(
-                text = "查看",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = if (entry.isCurrent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SectionLabelRow(
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier
-) {
-    val folioColors = LocalFolioColors.current
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = folioColors.inkMuted
-        )
     }
 }

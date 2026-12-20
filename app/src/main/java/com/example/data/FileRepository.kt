@@ -433,19 +433,19 @@ class FileRepository(private val context: Context) {
                 traverseLocalTree(
                     dir = devRoot,
                     depth = 1,
-                    maxDepth = 3,
+                    maxDepth = 8,
                     expandedIds = expandedIds,
                     currentFolderId = currentFolderId,
                     pinnedIds = pinnedIds,
                     out = entries,
-                    includeSummaries = false // Fast tree rendering for huge device storage
+                    includeSummaries = false
                 )
             }
         }
 
         // 2. Local Workspace Tree
         val rootFile = workspaceRootFile
-        val rootNode = fileToNode(rootFile, includeSummary = true)
+        val rootNode = fileToNode(rootFile, includeSummary = false, includeSnippets = false, useCacheOnly = true)
         val rootId = rootNode.id
         val rootHasSub = rootFile.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
         val rootExpanded = true
@@ -465,12 +465,12 @@ class FileRepository(private val context: Context) {
             traverseLocalTree(
                 dir = rootFile,
                 depth = 1,
-                maxDepth = 4,
+                maxDepth = 8,
                 expandedIds = expandedIds,
                 currentFolderId = currentFolderId,
                 pinnedIds = pinnedIds,
                 out = entries,
-                includeSummaries = true
+                includeSummaries = false
             )
         }
 
@@ -496,7 +496,7 @@ class FileRepository(private val context: Context) {
                     .asSequence()
                     .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
                     .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
-                    .take(30)
+                    .take(40)
                     .forEach { child ->
                         val cId = safId(child.uri)
                         entries.add(
@@ -530,7 +530,7 @@ class FileRepository(private val context: Context) {
             ?.asSequence()
             ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
             ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-            ?.take(40)
+            ?.take(120)
             ?.toList()
             ?: return
 
@@ -540,7 +540,7 @@ class FileRepository(private val context: Context) {
             val isExp = childId in expandedIds
             out.add(
                 DirectoryTreeEntry(
-                    node = fileToNode(child, includeSummary = includeSummaries),
+                    node = fileToNode(child, includeSummary = includeSummaries, includeSnippets = false, useCacheOnly = true),
                     depth = depth,
                     hasSubfolders = hasGrand,
                     isExpanded = isExp,

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +95,7 @@ private val FolderGlideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 fun ContentView(
     currentFolderId: String,
     navDirection: NavDirection,
+    scrollToTopSignal: Int,
     hasAllFilesAccess: Boolean,
     subfolders: List<FileNode>,
     files: List<FileNode>,
@@ -178,13 +181,20 @@ fun ContentView(
             } else {
                 folderSnapshots[targetFolderId] ?: (emptyList<FileNode>() to emptyList())
             }
+            val listState = rememberLazyListState()
+            LaunchedEffect(scrollToTopSignal) {
+                if (scrollToTopSignal > 0 && targetFolderId == currentFolderId) {
+                    listState.animateScrollToItem(0)
+                }
+            }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("content_view_list"),
-                contentPadding = PaddingValues(top = 10.dp, bottom = 116.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(top = 6.dp, bottom = 108.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
             // 0. Compact 1-tap full local storage unlock bar when not yet granted
             if (!hasAllFilesAccess) {
@@ -240,19 +250,19 @@ fun ContentView(
                 }
             }
 
-            // 1. Clean Inline Search Pill (collapsible or open)
+            // 1. Slim Inline Search Pill (collapsible or open)
             item(key = "search_bar_item") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = folioColors.surfaceSubtle,
                         border = BorderStroke(
-                            1.dp,
+                            0.85.dp,
                             if (searchActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else folioColors.hairline
                         ),
                         modifier = Modifier
@@ -262,14 +272,14 @@ fun ContentView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
                                 tint = folioColors.inkMuted,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(modifier = Modifier.weight(1f)) {
@@ -368,8 +378,8 @@ fun ContentView(
 
             // 2. Category Filter Chips + Sort Dropdown + Grid/List Toggle
             item(key = "filter_sort_bar") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Category pills
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // Compact category pills
                     val categories = listOf(
                         FileCategory.ALL,
                         FileCategory.IMAGE,
@@ -378,8 +388,8 @@ fun ContentView(
                         FileCategory.TABLE
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(categories, key = { it.name }) { cat ->
                             val selected = cat == categoryFilter
@@ -387,21 +397,22 @@ fun ContentView(
                             Surface(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(15.dp))
                                     .clickable { onCategoryChange(cat) }
                                     .testTag("category_chip_${cat.name}"),
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(15.dp),
                                 color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surface,
-                                border = if (selected) null else BorderStroke(0.9.dp, folioColors.hairline)
+                                border = if (selected) null else BorderStroke(0.8.dp, folioColors.hairline)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = cat.label,
-                                        style = MaterialTheme.typography.labelMedium.copy(
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 12.sp,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                                         ),
                                         color = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface
@@ -422,11 +433,11 @@ fun ContentView(
                         }
                     }
 
-                    // Sort indicator + Layout mode switcher row (always glanceable)
+                    // Compact Sort indicator + Layout mode switcher row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp),
+                            .padding(start = 14.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Active scope & sort badge
@@ -434,23 +445,23 @@ fun ContentView(
                             Surface(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(9.dp))
                                     .clickable { sortMenuExpanded = true }
                                     .testTag("sort_dropdown_button"),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(9.dp),
                                 color = folioColors.surfaceSubtle,
-                                border = BorderStroke(0.8.dp, folioColors.hairline)
+                                border = BorderStroke(0.75.dp, folioColors.hairline)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Sort,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = sortOption.shortLabel,

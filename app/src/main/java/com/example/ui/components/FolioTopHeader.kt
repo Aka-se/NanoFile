@@ -145,14 +145,15 @@ fun FolioTopHeader(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(scrollState)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 breadcrumbs.forEachIndexed { idx, segment ->
                     val isLast = idx == breadcrumbs.lastIndex
                     Text(
                         text = segment.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
                             fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
                         ),
                         color = if (isLast) MaterialTheme.colorScheme.onBackground else folioColors.inkMuted,
@@ -161,26 +162,26 @@ fun FolioTopHeader(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable(enabled = !isLast) { onBreadcrumbClick(segment.id) }
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                             .testTag("breadcrumb_${segment.label}")
                     )
                     if (!isLast) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = folioColors.inkMuted.copy(alpha = 0.7f),
-                            modifier = Modifier.size(14.dp)
+                            tint = folioColors.inkMuted.copy(alpha = 0.65f),
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
             }
         }
 
-        // Main Title Row
+        // Compact Single-Line Title Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (canNavigateUp) 4.dp else 16.dp, end = 8.dp, top = 0.dp, bottom = 4.dp),
+                .padding(start = if (canNavigateUp) 2.dp else 16.dp, end = 6.dp, top = 0.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (canNavigateUp) {
@@ -198,8 +199,6 @@ fun FolioTopHeader(
             }
 
             val headerTitle = currentFolderNode?.name ?: "项目工作区"
-            val subtitle = currentFolderNode?.folderSummary?.breakdownText()
-                ?: if (dockViewMode == DockViewMode.DIRECTORY) "目录结构定位" else "文件内容浏览"
             val titleEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
             AnimatedContent(
@@ -222,21 +221,32 @@ fun FolioTopHeader(
                 label = "header_folder_title",
                 modifier = Modifier.weight(1f)
             ) { (_, titleText) ->
-                Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = titleText,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp
+                        ),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    Text(
-                        text = "${if (dockViewMode == DockViewMode.DIRECTORY) "目录视图" else "内容视图"} · $subtitle",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = folioColors.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = folioColors.surfaceSubtle
+                    ) {
+                        Text(
+                            text = if (dockViewMode == DockViewMode.DIRECTORY) "目录" else "内容",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = folioColors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
@@ -249,17 +259,17 @@ fun FolioTopHeader(
                         imageVector = if (isCurrentPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                         contentDescription = if (isCurrentPinned) "取消置顶目录" else "置顶目录",
                         tint = if (isCurrentPinned) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
         }
 
-        // Sibling folders horizontal quick-switcher strip (eliminates climbing in & out of parent folders)
+        // Compact sibling folders horizontal quick-switcher strip
         if (siblingFolders.size > 1) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("sibling_folder_strip")
@@ -269,29 +279,29 @@ fun FolioTopHeader(
                     Surface(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onSiblingClick(sibling.id) }
                             .testTag("sibling_chip_${sibling.name}"),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (isCurrent) MaterialTheme.colorScheme.onBackground else folioColors.surfaceSubtle,
-                        border = if (isCurrent) null else BorderStroke(0.8.dp, folioColors.hairline)
+                        border = if (isCurrent) null else BorderStroke(0.75.dp, folioColors.hairline)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = if (isCurrent) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
                                 contentDescription = null,
                                 tint = if (isCurrent) MaterialTheme.colorScheme.background else folioColors.inkMuted,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = sibling.name,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                    fontSize = 12.sp
+                                    fontSize = 11.5.sp
                                 ),
                                 color = if (isCurrent) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1

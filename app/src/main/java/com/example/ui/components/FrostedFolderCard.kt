@@ -124,22 +124,22 @@ fun FrostedFolderCard(
     val summary = folder.folderSummary
     val peeks = summary?.peekItems.orEmpty()
 
-    val totalPocketBoxHeight = 122.dp
-    val pocketTopOffset = 43.dp
-    val pocketCornerRadius = 15.dp
-    val pocketTabDrop = 13.dp
+    val totalPocketBoxHeight = 104.dp
+    val pocketTopOffset = 36.dp
+    val pocketCornerRadius = 14.dp
+    val pocketTabDrop = 11.dp
     val hasPhotoPeek = peeks.any { it.category == FileCategory.IMAGE }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("folder_card_${folder.name}")
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = when {
             isHighlighted -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
             isPinned -> Color(0xFFF6F7FA)
@@ -157,7 +157,7 @@ fun FrostedFolderCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 11.dp),
+                .padding(horizontal = 9.dp, vertical = 9.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -170,10 +170,10 @@ fun FrostedFolderCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.90f)
-                        .height(92.dp)
-                        .padding(bottom = 5.dp)
+                        .height(78.dp)
+                        .padding(bottom = 4.dp)
                         .align(Alignment.BottomCenter)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(13.dp))
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(Color(0xFFD6DEE9), folioColors.folderBack)
@@ -190,9 +190,9 @@ fun FrostedFolderCard(
                         PeekMiniCard(
                             item = leftPeek,
                             modifier = Modifier
-                                .size(width = 60.dp, height = 86.dp)
+                                .size(width = 52.dp, height = 74.dp)
                                 .align(Alignment.TopCenter)
-                                .offset(x = (-32).dp, y = 10.dp)
+                                .offset(x = (-28).dp, y = 8.dp)
                                 .rotate(-9f)
                         )
                     }
@@ -200,9 +200,9 @@ fun FrostedFolderCard(
                         PeekMiniCard(
                             item = rightPeek,
                             modifier = Modifier
-                                .size(width = 60.dp, height = 86.dp)
+                                .size(width = 52.dp, height = 74.dp)
                                 .align(Alignment.TopCenter)
-                                .offset(x = 32.dp, y = 12.dp)
+                                .offset(x = 28.dp, y = 10.dp)
                                 .rotate(9f)
                         )
                     }
@@ -210,7 +210,7 @@ fun FrostedFolderCard(
                         PeekMiniCard(
                             item = centerPeek,
                             modifier = Modifier
-                                .size(width = 72.dp, height = 96.dp)
+                                .size(width = 64.dp, height = 84.dp)
                                 .align(Alignment.TopCenter)
                                 .offset(y = 2.dp)
                         )
@@ -218,12 +218,12 @@ fun FrostedFolderCard(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(width = 66.dp, height = 80.dp)
+                            .size(width = 58.dp, height = 68.dp)
                             .align(Alignment.TopCenter)
-                            .offset(y = 14.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .offset(y = 12.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFFF3F6FA))
-                            .border(1.dp, Color(0xFFD9E0EB), RoundedCornerShape(9.dp))
+                            .border(1.dp, Color(0xFFD9E0EB), RoundedCornerShape(8.dp))
                     )
                 }
 

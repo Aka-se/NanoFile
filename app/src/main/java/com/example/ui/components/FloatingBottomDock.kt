@@ -36,6 +36,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +64,7 @@ fun FloatingBottomDock(
     selectedCount: Int,
     isPickerMode: Boolean,
     onSelectMode: (DockViewMode) -> Unit,
+    onDoubleTapMode: (DockViewMode) -> Unit,
     onToggleSearch: () -> Unit,
     onOpenCreate: () -> Unit,
     onClearSelection: () -> Unit,
@@ -124,14 +128,16 @@ fun FloatingBottomDock(
                                 label = "目录",
                                 icon = Icons.Rounded.AccountTree,
                                 selected = activeMode == DockViewMode.DIRECTORY,
-                                onClick = { onSelectMode(DockViewMode.DIRECTORY) },
+                                onSingleTap = { onSelectMode(DockViewMode.DIRECTORY) },
+                                onDoubleTap = { onDoubleTapMode(DockViewMode.DIRECTORY) },
                                 tag = "dock_directory_tab"
                             )
                             DockSegmentItem(
                                 label = "内容",
                                 icon = Icons.Rounded.GridView,
                                 selected = activeMode == DockViewMode.CONTENT,
-                                onClick = { onSelectMode(DockViewMode.CONTENT) },
+                                onSingleTap = { onSelectMode(DockViewMode.CONTENT) },
+                                onDoubleTap = { onDoubleTapMode(DockViewMode.CONTENT) },
                                 tag = "dock_content_tab"
                             )
                         }
@@ -202,10 +208,12 @@ private fun DockSegmentItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
-    onClick: () -> Unit,
+    onSingleTap: () -> Unit,
+    onDoubleTap: () -> Unit,
     tag: String
 ) {
     val folioColors = LocalFolioColors.current
+    var lastTapMs by remember { mutableLongStateOf(0L) }
     val bgColor by animateColorAsState(
         targetValue = if (selected) folioColors.dockActivePill else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -222,7 +230,16 @@ private fun DockSegmentItem(
             .height(42.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(bgColor)
-            .clickable(onClick = onClick)
+            .clickable {
+                val now = System.currentTimeMillis()
+                if (selected && now - lastTapMs <= 360L) {
+                    lastTapMs = 0L
+                    onDoubleTap()
+                } else {
+                    lastTapMs = now
+                    onSingleTap()
+                }
+            }
             .padding(horizontal = 16.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,

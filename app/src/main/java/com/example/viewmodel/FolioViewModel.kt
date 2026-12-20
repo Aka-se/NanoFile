@@ -55,6 +55,9 @@ data class FolioUiState(
     val expandedTreeIds: Set<String> = emptySet(),
     val dockViewMode: DockViewMode = DockViewMode.CONTENT,
     val navDirection: NavDirection = NavDirection.NONE,
+    val directoryLocateSignal: Int = 0,
+    val directoryScrollTopSignal: Int = 0,
+    val contentScrollTopSignal: Int = 0,
     val layoutMode: LayoutMode = LayoutMode.GRID,
     val sortOption: SortOption = SortOption.NEWEST,
     val categoryFilter: FileCategory = FileCategory.ALL,
@@ -225,9 +228,27 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDockViewMode(mode: DockViewMode) {
-        _uiState.update { it.copy(dockViewMode = mode) }
         if (mode == DockViewMode.DIRECTORY) {
+            _uiState.update { state ->
+                val ancestorIds = state.breadcrumbs.map { it.id }
+                state.copy(
+                    dockViewMode = mode,
+                    expandedTreeIds = state.expandedTreeIds + ancestorIds + state.currentFolderId,
+                    directoryLocateSignal = state.directoryLocateSignal + 1
+                )
+            }
             refreshDirectoryTreeOnly()
+        } else {
+            _uiState.update { it.copy(dockViewMode = mode) }
+        }
+    }
+
+    fun requestScrollToTop(mode: DockViewMode) {
+        _uiState.update { state ->
+            when (mode) {
+                DockViewMode.DIRECTORY -> state.copy(directoryScrollTopSignal = state.directoryScrollTopSignal + 1)
+                DockViewMode.CONTENT -> state.copy(contentScrollTopSignal = state.contentScrollTopSignal + 1)
+            }
         }
     }
 

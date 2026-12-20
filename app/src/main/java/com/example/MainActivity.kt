@@ -329,10 +329,10 @@ fun FolioApp(
                                     treeEntries = state.directoryTree,
                                     pinnedNodes = state.pinnedNodes,
                                     recentNodes = state.recentNodes,
-                                    currentSubfolders = state.subfolders,
                                     mountedFolders = state.mountedFolders,
                                     currentFolderId = state.currentFolderId,
-                                    pinnedIds = state.pinnedFolderIds,
+                                    locateCurrentSignal = state.directoryLocateSignal,
+                                    scrollToTopSignal = state.directoryScrollTopSignal,
                                     onRequestAllFilesAccess = onRequestAllFilesAccess,
                                     onSelectFolder = { id, switchToContent ->
                                         viewModel.navigateToFolder(id, switchToContent)
@@ -347,6 +347,7 @@ fun FolioApp(
                                 ContentView(
                                     currentFolderId = state.currentFolderId,
                                     navDirection = state.navDirection,
+                                    scrollToTopSignal = state.contentScrollTopSignal,
                                     hasAllFilesAccess = state.hasAllFilesAccess,
                                     subfolders = state.subfolders,
                                     files = state.files,
@@ -398,6 +399,7 @@ fun FolioApp(
                     selectedCount = state.selectedNodeIds.size,
                     isPickerMode = state.pickerConfig.isPickerMode,
                     onSelectMode = { viewModel.setDockViewMode(it) },
+                    onDoubleTapMode = { viewModel.requestScrollToTop(it) },
                     onToggleSearch = { viewModel.toggleSearchActive() },
                     onOpenCreate = { viewModel.setShowCreateSheet(true) },
                     onClearSelection = { viewModel.clearSelection() },

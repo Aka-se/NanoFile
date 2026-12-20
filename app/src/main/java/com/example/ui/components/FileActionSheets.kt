@@ -88,7 +88,10 @@ fun NodeActionBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = Color(0xFCFFFFFF),
+        scrimColor = Color(0x38141C2B),
+        dragHandle = { FolioSheetHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -230,7 +233,10 @@ fun CreateAndImportSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = Color(0xFCFFFFFF),
+        scrimColor = Color(0x38141C2B),
+        dragHandle = { FolioSheetHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -287,19 +293,28 @@ fun CreateAndImportSheet(
             if (hasAllFilesAccess) {
                 SheetActionRow(
                     icon = Icons.Rounded.PhoneAndroid,
-                    label = "浏览手机完整内部存储",
-                    subtitle = "直接访问 Download、Documents、相册与全部目录",
+                    label = "进入手机内部存储根目录",
+                    subtitle = "直接访问根目录、Download、Documents 与相册",
                     tint = MaterialTheme.colorScheme.primary,
                     onClick = {
                         onDismiss()
                         onOpenDeviceStorage()
                     }
                 )
+                SheetActionRow(
+                    icon = Icons.Rounded.Folder,
+                    label = "额外挂载外接 U 盘 / SD 卡",
+                    subtitle = "仅用于外接存储设备（本机目录已可直接访问）",
+                    onClick = {
+                        onDismiss()
+                        onMountDeviceFolder()
+                    }
+                )
             } else {
                 SheetActionRow(
                     icon = Icons.Rounded.PhoneAndroid,
                     label = "开启手机完整目录访问权限",
-                    subtitle = "一键解锁三星内部存储与下载目录的高速访问",
+                    subtitle = "绕过系统限制，直接读写内部存储根目录与 Download",
                     tint = MaterialTheme.colorScheme.primary,
                     onClick = {
                         onDismiss()
@@ -307,15 +322,6 @@ fun CreateAndImportSheet(
                     }
                 )
             }
-            SheetActionRow(
-                icon = Icons.Rounded.Folder,
-                label = "通过 SAF 额外挂载外部/SD卡目录",
-                subtitle = "适用于外接 U 盘或 SD 卡特定路径",
-                onClick = {
-                    onDismiss()
-                    onMountDeviceFolder()
-                }
-            )
         }
     }
 }
@@ -331,7 +337,10 @@ fun FileDetailsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = Color(0xFCFFFFFF),
+        scrimColor = Color(0x38141C2B),
+        dragHandle = { FolioSheetHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -415,7 +424,10 @@ fun DestinationFolderPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = Color(0xFCFFFFFF),
+        scrimColor = Color(0x38141C2B),
+        dragHandle = { FolioSheetHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -612,6 +624,24 @@ fun DeleteConfirmationDialog(
 }
 
 @Composable
+private fun FolioSheetHandle() {
+    val folioColors = LocalFolioColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(folioColors.hairlineStrong)
+        )
+    }
+}
+
+@Composable
 private fun SheetActionRow(
     icon: ImageVector,
     label: String,
@@ -620,21 +650,35 @@ private fun SheetActionRow(
     onClick: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
+    val isDestructive = tint == FolioDangerRed
+    val iconContainer = when {
+        isDestructive -> FolioDangerRed.copy(alpha = 0.10f)
+        tint == MaterialTheme.colorScheme.primary -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        else -> folioColors.surfaceSubtle
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 13.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(21.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,

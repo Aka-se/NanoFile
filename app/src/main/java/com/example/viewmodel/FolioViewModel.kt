@@ -17,11 +17,14 @@ import com.example.model.FileDetailsMeta
 import com.example.model.FileNode
 import com.example.model.LayoutMode
 import com.example.model.MountedFolder
+import com.example.model.NavDirection
 import com.example.model.PickerConfig
 import com.example.model.SearchScope
 import com.example.model.SortOption
 import com.example.model.StorageShortcut
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +54,7 @@ data class FolioUiState(
     val pinnedFolderIds: Set<String> = emptySet(),
     val expandedTreeIds: Set<String> = emptySet(),
     val dockViewMode: DockViewMode = DockViewMode.CONTENT,
+    val navDirection: NavDirection = NavDirection.NONE,
     val layoutMode: LayoutMode = LayoutMode.GRID,
     val sortOption: SortOption = SortOption.NEWEST,
     val categoryFilter: FileCategory = FileCategory.ALL,
@@ -90,6 +94,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<FolioUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var enrichJob: Job? = null
     private var treeJob: Job? = null
 
     init {
@@ -107,10 +112,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val savedLocation = prefs.lastLocationId.first()
 
             val featuredProject = File(repository.workspaceRootFile, "01_静安艺术馆")
-            val defaultStartId = if (featuredProject.exists()) {
-                FileRepository.localId(featuredProject)
-            } else {
-                repository.workspaceRootId
+            val defaultStartId = when {
+                hasAllAccess && repository.deviceStorageRootFile.exists() -> repository.deviceStorageRootId
+                featuredProject.exists() -> FileRepository.localId(featuredProject)
+                else -> repository.workspaceRootId
             }
 
             val startId = if (savedLocation != null && repository.getNodeById(savedLocation, initialMounted, includeSummary = false) != null) {
@@ -189,7 +194,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (granted && !prev) {
-                showMessage("已开启本机全盘访问，可直接浏览手机所有文件夹")
+                showMessage("已解锁手机内部存储与 Download 根目录")
+                if (repository.deviceStorageRootFile.exists()) {
+                    navigateToFolder(repository.deviceStorageRootId, switchToContent = true)
+                    return
+                }
             }
             refreshCurrentLocation()
             if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
@@ -222,35 +231,85 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun navigateToFolder(folderId: String, switchToContent: Boolean = false) {
+    fun navigateToFolder(
+        folderId: String,
+        switchToContent: Boolean = false,
+        direction: NavDirection? = null
+    ) {
         val state = _uiState.value
-        val nextMode = if (switchToContent) DockViewMode.CONTENT else state.dockViewMode
-        _uiState.update {
-            it.copy(
-                currentFolderId = folderId,
-                selectedNodeIds = emptySet(),
-                previewFileIndex = null,
-                dockViewMode = nextMode
-            )
+        if (folderId == state.currentFolderId && (!switchToContent || state.dockViewMode == DockViewMode.CONTENT)) {
+            return
         }
-        viewModelScope.launch {
-            val breadcrumbs = repository.getBreadcrumbs(folderId, _uiState.value.mountedFolders)
-            _uiState.update {
-                it.copy(
-                    breadcrumbs = breadcrumbs,
-                    expandedTreeIds = it.expandedTreeIds + breadcrumbs.map { b -> b.id } + folderId
+        val inferredDirection = direction ?: inferNavDirection(
+            fromId = state.currentFolderId,
+            toId = folderId,
+            breadcrumbs = state.breadcrumbs
+        )
+        val nextMode = if (switchToContent) DockViewMode.CONTENT else state.dockViewMode
+
+        // Instant O(1) RAM cache hit -> zero-frame latency transition!
+        val cachedNodes = if (!state.isSearchingOrCrossFolder) {
+            repository.getCachedListingSync(folderId)
+        } else null
+
+        val quickTitleNode = (state.subfolders + state.siblingFolders + state.pinnedNodes + state.recentNodes)
+            .firstOrNull { it.id == folderId }
+
+        _uiState.update { current ->
+            if (cachedNodes != null) {
+                val (folders, files, counts) = partitionAndSort(cachedNodes, current.categoryFilter, current.sortOption)
+                current.copy(
+                    currentFolderId = folderId,
+                    currentFolderNode = quickTitleNode ?: current.currentFolderNode,
+                    subfolders = folders,
+                    files = files,
+                    allCurrentFilesCountByCategory = counts,
+                    selectedNodeIds = emptySet(),
+                    previewFileIndex = null,
+                    dockViewMode = nextMode,
+                    navDirection = inferredDirection
+                )
+            } else {
+                current.copy(
+                    currentFolderId = folderId,
+                    currentFolderNode = quickTitleNode ?: current.currentFolderNode,
+                    selectedNodeIds = emptySet(),
+                    previewFileIndex = null,
+                    dockViewMode = nextMode,
+                    navDirection = inferredDirection
                 )
             }
-            prefs.recordRecentFolder(folderId)
-            refreshCurrentLocation()
         }
+
+        // Fire recent-folder persistence in background (never block folder transition!)
+        viewModelScope.launch {
+            prefs.recordRecentFolder(folderId)
+        }
+        refreshCurrentLocation()
+    }
+
+    private fun inferNavDirection(
+        fromId: String,
+        toId: String,
+        breadcrumbs: List<BreadcrumbSegment>
+    ): NavDirection {
+        if (fromId.isBlank() || fromId == toId) return NavDirection.NONE
+        val crumbIdx = breadcrumbs.indexOfFirst { it.id == toId }
+        if (crumbIdx in 0 until breadcrumbs.lastIndex) return NavDirection.EXIT
+        if (FileRepository.isLocalId(fromId) && FileRepository.isLocalId(toId)) {
+            val fromPath = FileRepository.pathFromLocalId(fromId).trimEnd('/')
+            val toPath = FileRepository.pathFromLocalId(toId).trimEnd('/')
+            if (toPath.startsWith("$fromPath/")) return NavDirection.ENTER
+            if (fromPath.startsWith("$toPath/")) return NavDirection.EXIT
+        }
+        return NavDirection.LATERAL
     }
 
     fun navigateUp(): Boolean {
         val crumbs = _uiState.value.breadcrumbs
         if (crumbs.size <= 1) return false
         val parent = crumbs[crumbs.size - 2]
-        navigateToFolder(parent.id)
+        navigateToFolder(parent.id, direction = NavDirection.EXIT)
         return true
     }
 
@@ -607,58 +666,58 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshCurrentLocation() {
         refreshJob?.cancel()
+        enrichJob?.cancel()
         refreshJob = viewModelScope.launch {
             val state = _uiState.value
-            if (state.currentFolderId.isBlank()) return@launch
-
-            val currentNode = repository.getNodeById(state.currentFolderId, state.mountedFolders, includeSummary = false)
-            val breadcrumbs = repository.getBreadcrumbs(state.currentFolderId, state.mountedFolders)
-            val siblings = repository.listSiblingFolders(state.currentFolderId, state.mountedFolders)
+            val targetFolderId = state.currentFolderId
+            if (targetFolderId.isBlank()) return@launch
+            val mounted = state.mountedFolders
 
             val isScopedSearchOrFilter = (state.searchActive && state.searchQuery.isNotBlank()) ||
                 (state.searchScope != SearchScope.CURRENT_FOLDER && state.categoryFilter != FileCategory.ALL)
 
-            val rawNodes = if (isScopedSearchOrFilter) {
-                repository.searchNodes(
-                    query = state.searchQuery,
-                    scope = state.searchScope,
-                    currentFolderId = state.currentFolderId,
-                    categoryFilter = FileCategory.ALL,
-                    mountedFolders = state.mountedFolders
+            // Phase 1: Parallel ultra-fast metadata load (~3-8ms) so transition starts immediately
+            val (currentNode, breadcrumbs, siblings, rawNodes, needsEnrichment) = coroutineScope {
+                val nodeDeferred = async { repository.getNodeById(targetFolderId, mounted, includeSummary = false) }
+                val crumbsDeferred = async { repository.getBreadcrumbs(targetFolderId, mounted) }
+                val siblingsDeferred = async { repository.listSiblingFolders(targetFolderId, mounted) }
+                val listDeferred = async {
+                    if (isScopedSearchOrFilter) {
+                        repository.searchNodes(
+                            query = state.searchQuery,
+                            scope = state.searchScope,
+                            currentFolderId = targetFolderId,
+                            categoryFilter = FileCategory.ALL,
+                            mountedFolders = mounted
+                        ) to false
+                    } else {
+                        repository.listChildrenFast(targetFolderId, mounted)
+                    }
+                }
+                val (nodes, enrich) = listDeferred.await()
+                FiveTuple(
+                    nodeDeferred.await(),
+                    crumbsDeferred.await(),
+                    siblingsDeferred.await(),
+                    nodes,
+                    enrich
                 )
-            } else {
-                repository.listChildren(state.currentFolderId, state.mountedFolders, includeSubfolderSummary = true)
             }
 
-            val allFilesUnfiltered = rawNodes.filter { !it.isDirectory }
-            val countsByCategory = buildMap {
-                put(FileCategory.ALL, allFilesUnfiltered.size)
-                put(FileCategory.IMAGE, allFilesUnfiltered.count { it.category == FileCategory.IMAGE })
-                put(FileCategory.PDF, allFilesUnfiltered.count { it.category == FileCategory.PDF })
-                put(FileCategory.TEXT, allFilesUnfiltered.count { it.category == FileCategory.TEXT })
-                put(FileCategory.TABLE, allFilesUnfiltered.count { it.category == FileCategory.TABLE })
-            }
-
-            val rawFolders = if (state.categoryFilter == FileCategory.ALL) {
-                rawNodes.filter { it.isDirectory }
-            } else {
-                emptyList()
-            }
-
-            val filteredFiles = if (state.categoryFilter == FileCategory.ALL) {
-                allFilesUnfiltered
-            } else {
-                allFilesUnfiltered.filter { it.category == state.categoryFilter }
-            }
-
-            val sortedFolders = sortNodes(rawFolders, state.sortOption)
-            val sortedFiles = sortNodes(filteredFiles, state.sortOption)
+            if (_uiState.value.currentFolderId != targetFolderId) return@launch
+            val latestState = _uiState.value
+            val (sortedFolders, sortedFiles, countsByCategory) = partitionAndSort(
+                rawNodes,
+                latestState.categoryFilter,
+                latestState.sortOption
+            )
 
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     currentFolderNode = currentNode,
                     breadcrumbs = breadcrumbs,
+                    expandedTreeIds = it.expandedTreeIds + breadcrumbs.map { b -> b.id } + targetFolderId,
                     siblingFolders = siblings,
                     subfolders = sortedFolders,
                     files = sortedFiles,
@@ -670,8 +729,85 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
                 refreshDirectoryTreeOnly()
             }
+
+            // Phase 2: Non-blocking background enrichment for frosted folder peeks & text excerpts
+            if (needsEnrichment && !isScopedSearchOrFilter) {
+                enrichJob = viewModelScope.launch {
+                    val enriched = repository.enrichChildren(targetFolderId, rawNodes, mounted)
+                    val cur = _uiState.value
+                    if (cur.currentFolderId != targetFolderId) return@launch
+                    val (enrFolders, enrFiles, enrCounts) = partitionAndSort(
+                        enriched,
+                        cur.categoryFilter,
+                        cur.sortOption
+                    )
+                    _uiState.update {
+                        it.copy(
+                            subfolders = enrFolders,
+                            files = enrFiles,
+                            allCurrentFilesCountByCategory = enrCounts
+                        )
+                    }
+                }
+            }
         }
     }
+
+    private fun partitionAndSort(
+        rawNodes: List<FileNode>,
+        categoryFilter: FileCategory,
+        sortOption: SortOption
+    ): Triple<List<FileNode>, List<FileNode>, Map<FileCategory, Int>> {
+        val allFilesUnfiltered = ArrayList<FileNode>(rawNodes.size)
+        val rawFolders = ArrayList<FileNode>()
+        var imgCount = 0
+        var pdfCount = 0
+        var txtCount = 0
+        var tblCount = 0
+
+        for (node in rawNodes) {
+            if (node.isDirectory) {
+                if (categoryFilter == FileCategory.ALL) rawFolders.add(node)
+            } else {
+                allFilesUnfiltered.add(node)
+                when (node.category) {
+                    FileCategory.IMAGE -> imgCount++
+                    FileCategory.PDF -> pdfCount++
+                    FileCategory.TEXT -> txtCount++
+                    FileCategory.TABLE -> tblCount++
+                    else -> {}
+                }
+            }
+        }
+
+        val countsByCategory = mapOf(
+            FileCategory.ALL to allFilesUnfiltered.size,
+            FileCategory.IMAGE to imgCount,
+            FileCategory.PDF to pdfCount,
+            FileCategory.TEXT to txtCount,
+            FileCategory.TABLE to tblCount
+        )
+
+        val filteredFiles = if (categoryFilter == FileCategory.ALL) {
+            allFilesUnfiltered
+        } else {
+            allFilesUnfiltered.filter { it.category == categoryFilter }
+        }
+
+        return Triple(
+            sortNodes(rawFolders, sortOption),
+            sortNodes(filteredFiles, sortOption),
+            countsByCategory
+        )
+    }
+
+    private data class FiveTuple<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
+    )
 
     private fun sortNodes(nodes: List<FileNode>, option: SortOption): List<FileNode> {
         return when (option) {

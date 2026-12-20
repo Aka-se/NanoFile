@@ -305,6 +305,7 @@ fun FolioApp(
                         isCurrentPinned = state.isCurrentPinned,
                         canNavigateUp = state.canNavigateUp,
                         dockViewMode = state.dockViewMode,
+                        navDirection = state.navDirection,
                         pickerConfig = state.pickerConfig,
                         onNavigateUp = { viewModel.navigateUp() },
                         onBreadcrumbClick = { viewModel.navigateToFolder(it) },
@@ -316,7 +317,7 @@ fun FolioApp(
                     // Synchronized dual-view content area (NO horizontal swipe here — reserved for file preview!)
                     Crossfade(
                         targetState = state.dockViewMode,
-                        animationSpec = tween(durationMillis = 180),
+                        animationSpec = tween(durationMillis = 130),
                         label = "dock_view_crossfade",
                         modifier = Modifier.weight(1f)
                     ) { mode ->
@@ -344,6 +345,9 @@ fun FolioApp(
                             }
                             DockViewMode.CONTENT -> {
                                 ContentView(
+                                    currentFolderId = state.currentFolderId,
+                                    navDirection = state.navDirection,
+                                    hasAllFilesAccess = state.hasAllFilesAccess,
                                     subfolders = state.subfolders,
                                     files = state.files,
                                     countsByCategory = state.allCurrentFilesCountByCategory,
@@ -357,6 +361,7 @@ fun FolioApp(
                                     searchScope = state.searchScope,
                                     foldersSectionExpanded = state.foldersSectionExpanded,
                                     isSearchingOrCrossFolder = state.isSearchingOrCrossFolder,
+                                    onRequestAllFilesAccess = onRequestAllFilesAccess,
                                     onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                                     onToggleSearch = { viewModel.toggleSearchActive(it) },
                                     onScopeChange = { viewModel.setSearchScope(it) },

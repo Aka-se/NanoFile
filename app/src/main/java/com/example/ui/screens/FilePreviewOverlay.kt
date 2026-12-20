@@ -49,8 +49,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,6 +89,9 @@ import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.PickerConfig
+import com.example.ui.components.FolioDropdownDivider
+import com.example.ui.components.FolioDropdownItem
+import com.example.ui.components.FolioDropdownMenu
 import com.example.ui.components.MarkdownDocumentView
 import com.example.ui.theme.FolioDangerRed
 import com.example.ui.theme.FolioMonoFamily
@@ -195,45 +196,49 @@ fun FilePreviewOverlay(
                             tint = MaterialTheme.colorScheme.onBackground
                         )
                     }
-                    DropdownMenu(
+                    FolioDropdownMenu(
                         expanded = overflowExpanded,
-                        onDismissRequest = { overflowExpanded = false }
+                        onDismissRequest = { overflowExpanded = false },
+                        alignment = Alignment.TopEnd,
+                        headerLabel = "文件操作"
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("重命名") },
-                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(18.dp)) },
+                        FolioDropdownItem(
+                            label = "重命名",
+                            leadingIcon = Icons.Rounded.DriveFileRenameOutline,
                             onClick = {
                                 overflowExpanded = false
                                 onRename(currentFile)
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("移动到…") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, modifier = Modifier.size(18.dp)) },
+                        FolioDropdownItem(
+                            label = "移动到…",
+                            leadingIcon = Icons.AutoMirrored.Rounded.DriveFileMove,
                             onClick = {
                                 overflowExpanded = false
                                 onMove(currentFile)
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("复制到…") },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(18.dp)) },
+                        FolioDropdownItem(
+                            label = "复制到…",
+                            leadingIcon = Icons.Rounded.ContentCopy,
                             onClick = {
                                 overflowExpanded = false
                                 onCopy(currentFile)
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("查看详情") },
-                            leadingIcon = { Icon(Icons.Rounded.Info, null, modifier = Modifier.size(18.dp)) },
+                        FolioDropdownItem(
+                            label = "查看详情",
+                            leadingIcon = Icons.Rounded.Info,
                             onClick = {
                                 overflowExpanded = false
                                 onDetails(currentFile)
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("删除", color = FolioDangerRed) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = FolioDangerRed, modifier = Modifier.size(18.dp)) },
+                        FolioDropdownDivider()
+                        FolioDropdownItem(
+                            label = "删除文件",
+                            leadingIcon = Icons.Rounded.DeleteOutline,
+                            destructive = true,
                             onClick = {
                                 overflowExpanded = false
                                 onDelete(currentFile)

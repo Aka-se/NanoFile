@@ -51,6 +51,13 @@ enum class LayoutMode {
     LIST
 }
 
+enum class NavDirection {
+    ENTER,
+    EXIT,
+    LATERAL,
+    NONE
+}
+
 data class FolderPeekItem(
     val id: String,
     val name: String,

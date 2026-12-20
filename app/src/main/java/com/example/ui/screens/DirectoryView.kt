@@ -310,10 +310,13 @@ fun DirectoryView(
                 }
 
                 Surface(
-                    onClick = onMountDeviceFolder,
+                    onClick = if (hasAllFilesAccess) onMountDeviceFolder else onRequestAllFilesAccess,
                     shape = RoundedCornerShape(20.dp),
-                    color = folioColors.surfaceSubtle,
-                    border = BorderStroke(0.8.dp, folioColors.hairline),
+                    color = if (hasAllFilesAccess) folioColors.surfaceSubtle else MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (hasAllFilesAccess) folioColors.hairline else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier.testTag("mount_device_folder_button")
                 ) {
                     Row(
@@ -322,15 +325,15 @@ fun DirectoryView(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PhoneAndroid,
+                            imageVector = if (hasAllFilesAccess) Icons.Rounded.PhoneAndroid else Icons.Rounded.LockOpen,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "SAF 挂载",
+                            text = if (hasAllFilesAccess) "外接 SD / U盘" else "开启完整权限",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                         )
                     }
                 }

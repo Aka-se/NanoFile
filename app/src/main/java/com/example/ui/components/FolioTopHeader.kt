@@ -1,5 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.BreadcrumbSegment
 import com.example.model.DockViewMode
 import com.example.model.FileNode
+import com.example.model.NavDirection
 import com.example.model.PickerConfig
 import com.example.ui.theme.LocalFolioColors
 
@@ -68,6 +77,7 @@ fun FolioTopHeader(
     isCurrentPinned: Boolean,
     canNavigateUp: Boolean,
     dockViewMode: DockViewMode,
+    navDirection: NavDirection,
     pickerConfig: PickerConfig,
     onNavigateUp: () -> Unit,
     onBreadcrumbClick: (String) -> Unit,
@@ -187,23 +197,47 @@ fun FolioTopHeader(
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = currentFolderNode?.name ?: "项目工作区",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val subtitle = currentFolderNode?.folderSummary?.breakdownText()
-                    ?: if (dockViewMode == DockViewMode.DIRECTORY) "目录结构定位" else "文件内容浏览"
-                Text(
-                    text = "${if (dockViewMode == DockViewMode.DIRECTORY) "目录视图" else "内容视图"} · $subtitle",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = folioColors.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            val headerTitle = currentFolderNode?.name ?: "项目工作区"
+            val subtitle = currentFolderNode?.folderSummary?.breakdownText()
+                ?: if (dockViewMode == DockViewMode.DIRECTORY) "目录结构定位" else "文件内容浏览"
+            val titleEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+            AnimatedContent(
+                targetState = currentFolderId to headerTitle,
+                contentKey = { it.first },
+                transitionSpec = {
+                    val enterSlide = when (navDirection) {
+                        NavDirection.ENTER -> slideInHorizontally(tween(180, easing = titleEase)) { 24 }
+                        NavDirection.EXIT -> slideInHorizontally(tween(180, easing = titleEase)) { -24 }
+                        else -> slideInHorizontally(tween(150, easing = titleEase)) { 0 }
+                    }
+                    val exitSlide = when (navDirection) {
+                        NavDirection.ENTER -> slideOutHorizontally(tween(110)) { -18 }
+                        NavDirection.EXIT -> slideOutHorizontally(tween(110)) { 18 }
+                        else -> slideOutHorizontally(tween(100)) { 0 }
+                    }
+                    (enterSlide + fadeIn(tween(160, easing = titleEase))) togetherWith
+                        (exitSlide + fadeOut(tween(100)))
+                },
+                label = "header_folder_title",
+                modifier = Modifier.weight(1f)
+            ) { (_, titleText) ->
+                Column {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${if (dockViewMode == DockViewMode.DIRECTORY) "目录视图" else "内容视图"} · $subtitle",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = folioColors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (canNavigateUp) {

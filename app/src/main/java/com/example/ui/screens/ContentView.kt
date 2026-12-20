@@ -1,10 +1,18 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,15 +37,17 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,12 +72,17 @@ import androidx.compose.ui.unit.sp
 import com.example.model.FileCategory
 import com.example.model.FileNode
 import com.example.model.LayoutMode
+import com.example.model.NavDirection
 import com.example.model.SearchScope
 import com.example.model.SortOption
 import com.example.ui.components.FileVisualGridCard
 import com.example.ui.components.FileVisualListRow
+import com.example.ui.components.FolioDropdownItem
+import com.example.ui.components.FolioDropdownMenu
 import com.example.ui.components.FrostedFolderCard
 import com.example.ui.theme.LocalFolioColors
+
+private val FolderGlideEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * Visual Content View synchronized with the exact same currentFolderId as DirectoryView.
@@ -76,6 +91,9 @@ import com.example.ui.theme.LocalFolioColors
  */
 @Composable
 fun ContentView(
+    currentFolderId: String,
+    navDirection: NavDirection,
+    hasAllFilesAccess: Boolean,
     subfolders: List<FileNode>,
     files: List<FileNode>,
     countsByCategory: Map<FileCategory, Int>,
@@ -89,6 +107,7 @@ fun ContentView(
     searchScope: SearchScope,
     foldersSectionExpanded: Boolean,
     isSearchingOrCrossFolder: Boolean,
+    onRequestAllFilesAccess: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onScopeChange: (SearchScope) -> Unit,
@@ -108,6 +127,16 @@ fun ContentView(
     val isMultiSelecting = selectedNodeIds.isNotEmpty()
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
+    // Keep per-folder snapshots so outgoing folder stays visually stable during the 120ms exit glide
+    val folderSnapshots = remember { mutableMapOf<String, Pair<List<FileNode>, List<FileNode>>>() }
+    if (currentFolderId.isNotBlank()) {
+        folderSnapshots[currentFolderId] = subfolders to files
+        if (folderSnapshots.size > 10) {
+            val oldest = folderSnapshots.keys.firstOrNull { it != currentFolderId }
+            if (oldest != null) folderSnapshots.remove(oldest)
+        }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val gridColumns = when {
             maxWidth >= 840.dp -> 4
@@ -115,13 +144,102 @@ fun ContentView(
             else -> 2
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("content_view_list"),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 116.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        AnimatedContent(
+            targetState = currentFolderId,
+            transitionSpec = {
+                when (navDirection) {
+                    NavDirection.ENTER -> {
+                        (slideInHorizontally(tween(210, easing = FolderGlideEasing)) { (it * 0.14f).toInt() } +
+                            fadeIn(tween(180, easing = FolderGlideEasing)) +
+                            scaleIn(initialScale = 0.98f, animationSpec = tween(210, easing = FolderGlideEasing))) togetherWith
+                            (slideOutHorizontally(tween(120)) { -(it * 0.06f).toInt() } + fadeOut(tween(110)))
+                    }
+                    NavDirection.EXIT -> {
+                        (slideInHorizontally(tween(210, easing = FolderGlideEasing)) { -(it * 0.14f).toInt() } +
+                            fadeIn(tween(180, easing = FolderGlideEasing)) +
+                            scaleIn(initialScale = 0.985f, animationSpec = tween(210, easing = FolderGlideEasing))) togetherWith
+                            (slideOutHorizontally(tween(120)) { (it * 0.08f).toInt() } + fadeOut(tween(110)))
+                    }
+                    NavDirection.LATERAL -> {
+                        (slideInVertically(tween(170, easing = FolderGlideEasing)) { 18 } +
+                            fadeIn(tween(160, easing = FolderGlideEasing))) togetherWith
+                            fadeOut(tween(100))
+                    }
+                    NavDirection.NONE -> {
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(90))
+                    }
+                }
+            },
+            label = "folder_spatial_transition",
+            modifier = Modifier.fillMaxSize()
+        ) { targetFolderId ->
+            val (renderedFolders, renderedFiles) = if (targetFolderId == currentFolderId) {
+                subfolders to files
+            } else {
+                folderSnapshots[targetFolderId] ?: (emptyList<FileNode>() to emptyList())
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("content_view_list"),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 116.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+            // 0. Compact 1-tap full local storage unlock bar when not yet granted
+            if (!hasAllFilesAccess) {
+                item(key = "all_files_access_banner") {
+                    Surface(
+                        onClick = onRequestAllFilesAccess,
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("content_grant_all_files_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "解锁手机内部存储与 Download 根目录",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "开启「所有文件访问权限」后免挂载直接访问",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                    color = folioColors.inkMuted
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "去开启",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Clean Inline Search Pill (collapsible or open)
             item(key = "search_bar_item") {
                 Column(
@@ -348,28 +466,24 @@ fun ContentView(
                                 }
                             }
 
-                            DropdownMenu(
+                            FolioDropdownMenu(
                                 expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
+                                onDismissRequest = { sortMenuExpanded = false },
+                                alignment = Alignment.TopStart,
+                                headerLabel = "排序方式",
+                                minWidth = 204.dp
                             ) {
                                 SortOption.entries.forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = opt.label,
-                                                fontWeight = if (opt == sortOption) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                        },
-                                        trailingIcon = {
-                                            if (opt == sortOption) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        },
+                                    val optIcon = when (opt) {
+                                        SortOption.NEWEST -> Icons.Rounded.Schedule
+                                        SortOption.OLDEST -> Icons.Rounded.History
+                                        SortOption.NAME_ASC, SortOption.NAME_DESC -> Icons.Rounded.SortByAlpha
+                                        SortOption.SIZE_DESC -> Icons.Rounded.DataUsage
+                                    }
+                                    FolioDropdownItem(
+                                        label = opt.label,
+                                        leadingIcon = optIcon,
+                                        selected = opt == sortOption,
                                         onClick = {
                                             onSortChange(opt)
                                             sortMenuExpanded = false
@@ -384,9 +498,9 @@ fun ContentView(
                         // Glanceable active scope indicator text
                         Text(
                             text = if (isSearchingOrCrossFolder) {
-                                "${searchScope.shortLabel} · ${files.size} 份文件"
+                                "${searchScope.shortLabel} · ${renderedFiles.size} 份文件"
                             } else {
-                                "当前目录 · ${subfolders.size} 目录 ${files.size} 文件"
+                                "当前目录 · ${renderedFolders.size} 目录 ${renderedFiles.size} 文件"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = folioColors.inkMuted,
@@ -414,7 +528,7 @@ fun ContentView(
             }
 
             // 3. Mixed Folders Section (Frosted Glass Peek Folders, collapsible when many)
-            if (subfolders.isNotEmpty()) {
+            if (renderedFolders.isNotEmpty()) {
                 item(key = "folders_section_header") {
                     Row(
                         modifier = Modifier
@@ -435,7 +549,7 @@ fun ContentView(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "${subfolders.size}",
+                                text = "${renderedFolders.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = folioColors.inkMuted
                             )
@@ -457,7 +571,7 @@ fun ContentView(
                 }
 
                 if (foldersSectionExpanded) {
-                    val folderRows = subfolders.chunked(gridColumns)
+                    val folderRows = renderedFolders.chunked(gridColumns)
                     items(folderRows, key = { row -> "frow_${row.first().id}" }) { rowItems ->
                         Row(
                             modifier = Modifier
@@ -481,7 +595,7 @@ fun ContentView(
                     }
                 }
 
-                if (files.isNotEmpty()) {
+                if (renderedFiles.isNotEmpty()) {
                     item(key = "mixed_divider") {
                         HorizontalDivider(
                             thickness = 0.75.dp,
@@ -493,7 +607,7 @@ fun ContentView(
             }
 
             // 4. Files Section (Real-content Visual Grid or Minimalist List)
-            if (files.isNotEmpty()) {
+            if (renderedFiles.isNotEmpty()) {
                 item(key = "files_section_header") {
                     Row(
                         modifier = Modifier
@@ -512,7 +626,7 @@ fun ContentView(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "${files.size}",
+                                text = "${renderedFiles.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = folioColors.inkMuted
                             )
@@ -526,7 +640,7 @@ fun ContentView(
                 }
 
                 if (layoutMode == LayoutMode.GRID) {
-                    val fileRows = files.chunked(gridColumns)
+                    val fileRows = renderedFiles.chunked(gridColumns)
                     items(fileRows, key = { row -> "filegrid_${row.first().id}" }) { rowItems ->
                         Row(
                             modifier = Modifier
@@ -552,7 +666,7 @@ fun ContentView(
                         }
                     }
                 } else {
-                    items(files, key = { "filelist_${it.id}" }) { file ->
+                    items(renderedFiles, key = { "filelist_${it.id}" }) { file ->
                         FileVisualListRow(
                             file = file,
                             isSelected = file.id in selectedNodeIds,
@@ -568,7 +682,7 @@ fun ContentView(
             }
 
             // 5. Empty State
-            if (subfolders.isEmpty() && files.isEmpty()) {
+            if (renderedFolders.isEmpty() && renderedFiles.isEmpty()) {
                 item(key = "empty_state") {
                     Column(
                         modifier = Modifier
@@ -618,6 +732,7 @@ fun ContentView(
                     }
                 }
             }
+        }
         }
     }
 }

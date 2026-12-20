@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -227,31 +227,22 @@ fun FrostedFolderCard(
                     )
                 }
 
-                // Single lightweight Canvas frosted-acrylic glass pocket + diffused drop shadow (< 0.1ms)
+                // Zero-allocation cached frosted-acrylic glass pocket + diffused drop shadow
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(bottom = 2.dp)
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val topPx = pocketTopOffset.toPx()
-                        val rPx = pocketCornerRadius.toPx()
-                        val dropPx = pocketTabDrop.toPx()
-                        val fullPath = buildFolderPocketPath(size, topPx, rPx, dropPx)
-                        val innerPath = buildFolderPocketPath(size, topPx, rPx, dropPx, insetPx = 1.1.dp.toPx())
-
-                        // Soft diffused studio shadow beneath pocket
-                        translate(top = 5.dp.toPx()) {
-                            drawPath(fullPath, color = Color(0x0D141C2B))
-                        }
-                        translate(top = 2.5.dp.toPx()) {
-                            drawPath(fullPath, color = Color(0x16141C2B))
-                        }
-
-                        // Translucent frosted acrylic glass wash letting real thumbnail colors softly glow through
-                        drawPath(
-                            path = fullPath,
-                            brush = Brush.verticalGradient(
+                        .drawWithCache {
+                            val topPx = pocketTopOffset.toPx()
+                            val rPx = pocketCornerRadius.toPx()
+                            val dropPx = pocketTabDrop.toPx()
+                            val fullPath = buildFolderPocketPath(size, topPx, rPx, dropPx)
+                            val innerPath = buildFolderPocketPath(size, topPx, rPx, dropPx, insetPx = 1.1.dp.toPx())
+                            val shadowFarDy = 5.dp.toPx()
+                            val shadowNearDy = 2.5.dp.toPx()
+                            val innerStroke = Stroke(width = 1.25.dp.toPx())
+                            val outerStroke = Stroke(width = 1.dp.toPx())
+                            val washBrush = Brush.verticalGradient(
                                 colorStops = arrayOf(
                                     0.00f to Color(0xB8FFFFFF),
                                     0.26f to Color(0x75EDF2F9),
@@ -262,12 +253,7 @@ fun FrostedFolderCard(
                                 startY = topPx,
                                 endY = size.height
                             )
-                        )
-
-                        // Diagonal glass specular light sweep
-                        drawPath(
-                            path = fullPath,
-                            brush = Brush.linearGradient(
+                            val specularBrush = Brush.linearGradient(
                                 colors = listOf(
                                     Color.White.copy(alpha = 0.52f),
                                     Color.Transparent,
@@ -277,22 +263,29 @@ fun FrostedFolderCard(
                                 start = Offset(0f, topPx),
                                 end = Offset(size.width, size.height)
                             )
-                        )
 
-                        // Inner crisp white beveled glass rim
-                        drawPath(
-                            path = innerPath,
-                            color = Color.White.copy(alpha = 0.90f),
-                            style = Stroke(width = 1.25.dp.toPx())
-                        )
-
-                        // Outer delicate frosted silhouette hairline
-                        drawPath(
-                            path = fullPath,
-                            color = Color(0xFFB5C0D2).copy(alpha = 0.72f),
-                            style = Stroke(width = 1.dp.toPx())
-                        )
-                    }
+                            onDrawBehind {
+                                translate(top = shadowFarDy) {
+                                    drawPath(fullPath, color = Color(0x0D141C2B))
+                                }
+                                translate(top = shadowNearDy) {
+                                    drawPath(fullPath, color = Color(0x16141C2B))
+                                }
+                                drawPath(path = fullPath, brush = washBrush)
+                                drawPath(path = fullPath, brush = specularBrush)
+                                drawPath(
+                                    path = innerPath,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    style = innerStroke
+                                )
+                                drawPath(
+                                    path = fullPath,
+                                    color = Color(0xFFB5C0D2).copy(alpha = 0.72f),
+                                    style = outerStroke
+                                )
+                            }
+                        }
+                ) {
 
                     // Folder category tag inside top-left glass tab
                     Text(

@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.widget.ImageView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
@@ -43,9 +50,9 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
@@ -59,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,11 +93,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.ExcelSheet
 import com.example.data.FileRepository
 import com.example.data.ThumbnailCache
+import com.example.model.ExtractMode
 import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
@@ -98,17 +108,20 @@ import com.example.ui.components.CadFilePreview
 import com.example.ui.components.FolioDropdownDivider
 import com.example.ui.components.FolioDropdownItem
 import com.example.ui.components.FolioDropdownMenu
+import com.example.ui.components.JsonTreePreview
 import com.example.ui.components.MarkdownDocumentView
 import com.example.ui.components.MediaFilePreview
 import com.example.ui.components.OfficeFilePreview
+import com.example.ui.components.VerticalPageScrubber
 import com.example.ui.components.ZipArchivePreview
 import com.example.ui.components.extractMarkdownHeadings
-import com.example.ui.theme.FolioDangerRed
 import com.example.ui.theme.FolioMonoFamily
 import com.example.ui.theme.FolioTableSoft
 import com.example.ui.theme.FolioTableTint
 import com.example.ui.theme.LocalFolioColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -128,14 +141,17 @@ fun FilePreviewOverlay(
     onShare: (FileNode) -> Unit,
     onDetails: (FileNode) -> Unit,
     onRename: (FileNode) -> Unit,
+    onCompress: (FileNode) -> Unit = {},
     onMove: (FileNode) -> Unit,
     onCopy: (FileNode) -> Unit,
     onDelete: (FileNode) -> Unit,
     onSaveText: (FileNode, String) -> Unit,
-    onExtractZip: (FileNode) -> Unit,
+    onExtractArchive: (FileNode, ExtractMode, String?) -> Unit,
     onPickAttachment: (FileNode) -> Unit
 ) {
-    BackHandler(onBack = onClose)
+    var nestedArchiveEntryNode by remember { mutableStateOf<FileNode?>(null) }
+
+    BackHandler(enabled = nestedArchiveEntryNode == null, onBack = onClose)
 
     if (files.isEmpty()) {
         onClose()
@@ -153,6 +169,7 @@ fun FilePreviewOverlay(
     val folioColors = LocalFolioColors.current
     var overflowExpanded by remember { mutableStateOf(false) }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -215,6 +232,14 @@ fun FilePreviewOverlay(
                         headerLabel = "文件操作"
                     ) {
                         FolioDropdownItem(
+                            label = "压缩为 ZIP",
+                            leadingIcon = Icons.Rounded.FolderZip,
+                            onClick = {
+                                overflowExpanded = false
+                                onCompress(currentFile)
+                            }
+                        )
+                        FolioDropdownItem(
                             label = "重命名",
                             leadingIcon = Icons.Rounded.DriveFileRenameOutline,
                             onClick = {
@@ -223,7 +248,7 @@ fun FilePreviewOverlay(
                             }
                         )
                         FolioDropdownItem(
-                            label = "移动到…",
+                            label = "剪切（跨目录粘贴）",
                             leadingIcon = Icons.AutoMirrored.Rounded.DriveFileMove,
                             onClick = {
                                 overflowExpanded = false
@@ -231,7 +256,7 @@ fun FilePreviewOverlay(
                             }
                         )
                         FolioDropdownItem(
-                            label = "复制到…",
+                            label = "复制（跨目录粘贴）",
                             leadingIcon = Icons.Rounded.ContentCopy,
                             onClick = {
                                 overflowExpanded = false
@@ -248,7 +273,7 @@ fun FilePreviewOverlay(
                         )
                         FolioDropdownDivider()
                         FolioDropdownItem(
-                            label = "删除文件",
+                            label = "移入回收站",
                             leadingIcon = Icons.Rounded.DeleteOutline,
                             destructive = true,
                             onClick = {
@@ -289,7 +314,8 @@ fun FilePreviewOverlay(
                     FileCategory.ARCHIVE -> ZipArchivePreview(
                         file = node,
                         repository = repository,
-                        onExtractZip = onExtractZip
+                        onExtractArchive = onExtractArchive,
+                        onPreviewInnerFile = { innerNode -> nestedArchiveEntryNode = innerNode }
                     )
                     FileCategory.MEDIA -> MediaFilePreview(
                         file = node,
@@ -373,6 +399,30 @@ fun FilePreviewOverlay(
             }
         }
     }
+
+        // Inline single-file preview modal when tapping an entry inside a ZIP/7Z/TAR/RAR archive
+        nestedArchiveEntryNode?.let { innerFile ->
+            FilePreviewOverlay(
+                files = listOf(innerFile),
+                initialIndex = 0,
+                repository = repository,
+                pickerConfig = PickerConfig(),
+                onPageChanged = {},
+                onClose = { nestedArchiveEntryNode = null },
+                onOpenWithExternal = onOpenWithExternal,
+                onShare = onShare,
+                onDetails = onDetails,
+                onRename = {},
+                onCompress = {},
+                onMove = {},
+                onCopy = {},
+                onDelete = {},
+                onSaveText = { _, _ -> },
+                onExtractArchive = onExtractArchive,
+                onPickAttachment = {}
+            )
+        }
+    }
 }
 
 @Composable
@@ -407,11 +457,44 @@ private fun ImageFilePreview(file: FileNode) {
     val context = LocalContext.current
     var scale by remember(file.id) { mutableFloatStateOf(1f) }
     var offset by remember(file.id) { mutableStateOf(Offset.Zero) }
+    val isAnimatedCandidate = remember(file.id) {
+        val ext = file.extension
+        ext == "gif" || ext == "webp" || file.mimeType.equals("image/gif", ignoreCase = true)
+    }
 
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
         scale = nextScale
         offset = if (nextScale > 1.02f) offset + panChange else Offset.Zero
+    }
+
+    // Native Android API 28+ ImageDecoder animated playback for GIF & animated WebP (zero extra deps!)
+    var animatedDrawable by remember(file.id) { mutableStateOf<Drawable?>(null) }
+    LaunchedEffect(file.id, isAnimatedCandidate) {
+        if (isAnimatedCandidate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            animatedDrawable = withContext(Dispatchers.IO) {
+                runCatching {
+                    val source = when {
+                        file.localPath != null -> ImageDecoder.createSource(File(file.localPath))
+                        file.contentUri != null -> ImageDecoder.createSource(context.contentResolver, file.contentUri)
+                        else -> null
+                    }
+                    source?.let { ImageDecoder.decodeDrawable(it) }
+                }.getOrNull()
+            }
+        }
+    }
+
+    DisposableEffect(animatedDrawable) {
+        val anim = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            animatedDrawable as? AnimatedImageDrawable
+        } else null
+        anim?.start()
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                anim?.stop()
+            }
+        }
     }
 
     val modelData: Any? = file.localPath?.let { File(it) } ?: file.contentUri
@@ -437,23 +520,51 @@ private fun ImageFilePreview(file: FileNode) {
             ),
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(modelData)
-                .crossfade(true)
-                .build(),
-            contentDescription = file.name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp)
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y
-                )
-        )
+        if (animatedDrawable != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && animatedDrawable is AnimatedImageDrawable) {
+            val drawable = animatedDrawable!!
+            AndroidView(
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setImageDrawable(drawable)
+                        (drawable as? AnimatedImageDrawable)?.start()
+                    }
+                },
+                update = { iv ->
+                    if (iv.drawable !== drawable) {
+                        iv.setImageDrawable(drawable)
+                        (drawable as? AnimatedImageDrawable)?.start()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y
+                    )
+            )
+        } else {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(modelData)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = file.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y
+                    )
+            )
+        }
 
         if (scale > 1.05f) {
             Surface(
@@ -496,20 +607,29 @@ private fun PdfFilePreview(file: FileNode) {
             }
         }
         else -> {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(folioColors.surfaceSubtle),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                items(pageCount) { pageIdx ->
-                    PdfRenderedPageCard(
-                        file = file,
-                        pageIndex = pageIdx,
-                        totalPages = pageCount
-                    )
+            val pdfListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = pdfListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(folioColors.surfaceSubtle),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(pageCount) { pageIdx ->
+                        PdfRenderedPageCard(
+                            file = file,
+                            pageIndex = pageIdx,
+                            totalPages = pageCount
+                        )
+                    }
                 }
+                VerticalPageScrubber(
+                    listState = pdfListState,
+                    totalPages = pageCount,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                )
             }
         }
     }
@@ -727,9 +847,10 @@ private fun TextFilePreview(
     val folioColors = LocalFolioColors.current
     val haptics = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
+    val isJsonFile = file.extension == "json"
     val isMarkdownFile = file.extension in setOf("md", "markdown")
     var textContent by remember(file.id) { mutableStateOf<String?>(null) }
-    var showFormattedMarkdown by remember(file.id) { mutableStateOf(isMarkdownFile) }
+    var showFormattedView by remember(file.id) { mutableStateOf(isMarkdownFile || isJsonFile) }
     var isEditing by remember(file.id) { mutableStateOf(false) }
     var draftText by remember(file.id) { mutableStateOf("") }
     var tocExpanded by remember(file.id) { mutableStateOf(false) }
@@ -765,7 +886,7 @@ private fun TextFilePreview(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Crisp Format Window Switcher: 排版视图 vs 源码视图
+            // Crisp Format Window Switcher: 结构视图/排版格式 vs 纯文本源码
             if (!isEditing) {
                 Row(
                     modifier = Modifier
@@ -776,14 +897,14 @@ private fun TextFilePreview(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FormatTabPill(
-                        label = "排版格式",
-                        selected = showFormattedMarkdown,
-                        onClick = { showFormattedMarkdown = true }
+                        label = if (isJsonFile) "JSON 树" else "排版格式",
+                        selected = showFormattedView,
+                        onClick = { showFormattedView = true }
                     )
                     FormatTabPill(
-                        label = "纯文本",
-                        selected = !showFormattedMarkdown,
-                        onClick = { showFormattedMarkdown = false }
+                        label = if (isJsonFile) "源码" else "纯文本",
+                        selected = !showFormattedView,
+                        onClick = { showFormattedView = false }
                     )
                 }
             } else {
@@ -820,7 +941,7 @@ private fun TextFilePreview(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (showFormattedMarkdown && headings.size >= 2) {
+                    if (showFormattedView && !isJsonFile && headings.size >= 2) {
                         Box {
                             TextButton(
                                 onClick = { tocExpanded = true },
@@ -896,7 +1017,10 @@ private fun TextFilePreview(
                         )
                     )
                 }
-                showFormattedMarkdown -> {
+                showFormattedView && isJsonFile -> {
+                    JsonTreePreview(rawJson = loaded)
+                }
+                showFormattedView -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()

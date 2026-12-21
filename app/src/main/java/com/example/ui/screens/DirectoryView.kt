@@ -22,9 +22,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -67,10 +69,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.DirectoryTreeEntry
+import com.example.model.FileFormatting
 import com.example.model.FileNode
+import com.example.model.FolioColorTag
 import com.example.model.MountedFolder
 import com.example.model.StorageShortcut
 import com.example.model.StorageSource
+import com.example.model.StorageUsageSummary
 import com.example.ui.theme.LocalFolioColors
 
 /**
@@ -88,6 +93,10 @@ fun DirectoryView(
     pinnedNodes: List<FileNode>,
     recentNodes: List<FileNode>,
     mountedFolders: List<MountedFolder>,
+    nodeColorTags: Map<String, FolioColorTag> = emptyMap(),
+    storageUsage: StorageUsageSummary = StorageUsageSummary(0L, 0L, 0L),
+    trashCount: Int = 0,
+    isDualPane: Boolean = false,
     currentFolderId: String,
     showHiddenFiles: Boolean,
     locateCurrentSignal: Int,
@@ -96,6 +105,8 @@ fun DirectoryView(
     onSelectFolder: (folderId: String, switchToContent: Boolean) -> Unit,
     onToggleExpand: (String) -> Unit,
     onToggleShowHidden: () -> Unit,
+    onOpenStorageAnalyzer: () -> Unit = {},
+    onOpenTrash: () -> Unit = {},
     onMountDeviceFolder: () -> Unit,
     onUnmountFolder: (String) -> Unit,
     onFolderLongClick: (FileNode) -> Unit,
@@ -132,7 +143,11 @@ fun DirectoryView(
     // Calculate how many header items precede treeEntries inside the LazyColumn
     val hasShortcutsOrBanner = !hasAllFilesAccess || deviceShortcuts.isNotEmpty()
     val hasHistoryStrip = quickHistoryPills.isNotEmpty()
-    val treeStartIndex = (if (hasShortcutsOrBanner) 1 else 0) + (if (hasHistoryStrip) 1 else 0) + 1 // +1 for tree_header
+    val hasUtilityStrip = storageUsage.totalBytes > 0L || trashCount > 0 || hasAllFilesAccess
+    val treeStartIndex = (if (hasShortcutsOrBanner) 1 else 0) +
+        (if (hasHistoryStrip) 1 else 0) +
+        (if (hasUtilityStrip) 1 else 0) +
+        1 // +1 for tree_header
 
     // Auto-scroll right to the current active folder once the refreshed tree contains it
     var lastLocatedSignal by remember { mutableIntStateOf(-1) }
@@ -336,6 +351,128 @@ fun DirectoryView(
             }
         }
 
+        // 2.5 Compact Storage Bar + Storage Analyzer & 7-Day Recycle Bin strip
+        if (hasUtilityStrip) {
+            item(key = "storage_and_trash_strip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = onOpenStorageAnalyzer,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(0.75.dp, folioColors.hairline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("directory_storage_analyzer_button")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CleaningServices,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (storageUsage.totalBytes > 0L) {
+                                            "可用 ${FileFormatting.formatSize(storageUsage.freeBytes)}"
+                                        } else {
+                                            "空间分析"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "分析",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 10.5.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (storageUsage.totalBytes > 0L) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(folioColors.surfaceSubtle)
+                                ) {
+                                    val frac = storageUsage.usedFraction.coerceIn(0.03f, 1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(frac)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                if (frac > 0.88f) Color(0xFFD94A38)
+                                                else MaterialTheme.colorScheme.primary
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenTrash,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (trashCount > 0) Color(0xFFFFF5F4) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (trashCount > 0) Color(0xFFEBC3BE) else folioColors.hairline
+                        ),
+                        modifier = Modifier.testTag("directory_trash_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "回收站",
+                                tint = if (trashCount > 0) Color(0xFFD94A38) else folioColors.inkMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (trashCount > 0) "回收站 $trashCount" else "回收站",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = if (trashCount > 0) Color(0xFFC23B2B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Slim Directory Tree Header
         item(key = "tree_header") {
             Row(
@@ -354,11 +491,13 @@ fun DirectoryView(
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Text(
-                        text = "再点「目录」回顶",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        color = folioColors.inkMuted
-                    )
+                    if (!isDualPane) {
+                        Text(
+                            text = "再点「目录」回顶",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = folioColors.inkMuted
+                        )
+                    }
                 }
 
                 Row(
@@ -439,11 +578,12 @@ fun DirectoryView(
             val isLast = idx == treeEntries.lastIndex
             SlimDirectoryTreeRow(
                 entry = entry,
+                colorTag = nodeColorTags[entry.node.id],
                 isFirst = isFirst,
                 isLast = isLast,
                 onToggleExpand = { onToggleExpand(entry.node.id) },
                 onSelectLocation = { onSelectFolder(entry.node.id, false) },
-                onOpenContent = { onSelectFolder(entry.node.id, true) },
+                onOpenContent = { onSelectFolder(entry.node.id, !isDualPane) },
                 onLongClick = { onFolderLongClick(entry.node) }
             )
         }
@@ -508,6 +648,7 @@ fun DirectoryView(
 @Composable
 private fun SlimDirectoryTreeRow(
     entry: DirectoryTreeEntry,
+    colorTag: FolioColorTag? = null,
     isFirst: Boolean,
     isLast: Boolean,
     onToggleExpand: () -> Unit,
@@ -626,6 +767,16 @@ private fun SlimDirectoryTreeRow(
             )
 
             Spacer(modifier = Modifier.width(8.dp))
+
+            if (colorTag != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(colorTag.colorArgb))
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+            }
 
             // Single-line crisp folder title (no redundant "本机存储目录" clutter!)
             Text(

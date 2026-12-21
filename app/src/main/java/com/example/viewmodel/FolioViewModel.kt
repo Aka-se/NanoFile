@@ -12,9 +12,11 @@ import com.example.data.WorkspaceSeeder
 import com.example.model.BreadcrumbSegment
 import com.example.model.DirectoryTreeEntry
 import com.example.model.DockViewMode
+import com.example.model.ExtractMode
 import com.example.model.FileCategory
 import com.example.model.FileDetailsMeta
 import com.example.model.FileNode
+import com.example.model.FolioColorTag
 import com.example.model.LayoutMode
 import com.example.model.MountedFolder
 import com.example.model.NavDirection
@@ -22,7 +24,10 @@ import com.example.model.PickerConfig
 import com.example.model.QuickFilter
 import com.example.model.SearchScope
 import com.example.model.SortOption
+import com.example.model.StorageAnalysisResult
 import com.example.model.StorageShortcut
+import com.example.model.StorageUsageSummary
+import com.example.model.TrashItem
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -63,6 +68,8 @@ data class FolioUiState(
     val sortOption: SortOption = SortOption.NEWEST,
     val categoryFilter: FileCategory = FileCategory.ALL,
     val quickFilter: QuickFilter = QuickFilter.NONE,
+    val colorTagFilter: FolioColorTag? = null,
+    val nodeColorTags: Map<String, FolioColorTag> = emptyMap(),
     val showHiddenFiles: Boolean = false,
     val searchActive: Boolean = false,
     val searchQuery: String = "",
@@ -70,13 +77,25 @@ data class FolioUiState(
     val foldersSectionExpanded: Boolean = true,
     val selectedNodeIds: Set<String> = emptySet(),
     val previewFileIndex: Int? = null,
+    val externalPreviewNode: FileNode? = null,
     val detailsTargetNode: FileNode? = null,
     val detailsMeta: FileDetailsMeta? = null,
     val renameTargetNode: FileNode? = null,
     val deleteTargetNodes: List<FileNode> = emptyList(),
     val transferTargetNodes: List<FileNode> = emptyList(),
     val transferIsMove: Boolean = true,
+    val clipboardNodes: List<FileNode> = emptyList(),
+    val clipboardIsCut: Boolean = false,
+    val compressTargetNodes: List<FileNode> = emptyList(),
+    val pendingExtractArchive: Pair<FileNode, String?>? = null,
+    val pendingIncomingSaveUris: List<Uri> = emptyList(),
     val destinationFolders: List<Pair<FileNode, Int>> = emptyList(),
+    val trashItems: List<TrashItem> = emptyList(),
+    val showTrashSheet: Boolean = false,
+    val storageUsage: StorageUsageSummary = StorageUsageSummary(0L, 0L, 0L),
+    val storageAnalysis: StorageAnalysisResult? = null,
+    val isAnalyzingStorage: Boolean = false,
+    val showStorageAnalyzer: Boolean = false,
     val showCreateSheet: Boolean = false,
     val showCreateFolderDialog: Boolean = false,
     val showCreateNoteDialog: Boolean = false,
@@ -138,6 +157,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 if (featuredProject.exists()) add(FileRepository.localId(featuredProject))
             }
 
+            val initialColorTags = parseColorTagMap(prefs.nodeColorTags.first())
+            val initialStorageUsage = repository.getStorageUsageSummary()
+            val initialTrash = repository.listTrashItems()
+
             _uiState.update {
                 it.copy(
                     hasAllFilesAccess = hasAllAccess,
@@ -148,7 +171,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     sortOption = initialSort,
                     layoutMode = initialLayout,
                     showHiddenFiles = initialShowHidden,
-                    expandedTreeIds = initialExpanded
+                    expandedTreeIds = initialExpanded,
+                    nodeColorTags = initialColorTags,
+                    storageUsage = initialStorageUsage,
+                    trashItems = initialTrash
                 )
             }
             refreshPinnedAndRecent(initialPins, initialRecents, initialMounted)
@@ -197,6 +223,51 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         refreshPinnedAndRecent(pins, recents, mounted)
                     }
             }
+
+            launch {
+                prefs.nodeColorTags
+                    .distinctUntilChanged()
+                    .collect { rawTags ->
+                        val parsed = parseColorTagMap(rawTags)
+                        val prev = _uiState.value.nodeColorTags
+                        if (parsed != prev) {
+                            _uiState.update { it.copy(nodeColorTags = parsed) }
+                            if (_uiState.value.colorTagFilter != null) {
+                                refreshCurrentLocation()
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun parseColorTagMap(raw: Map<String, String>): Map<String, FolioColorTag> {
+        if (raw.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, FolioColorTag>(raw.size)
+        for ((k, v) in raw) {
+            FolioColorTag.entries.firstOrNull { it.name == v }?.let { out[k] = it }
+        }
+        return out
+    }
+
+    private var dualPaneActive: Boolean = false
+
+    fun setDualPaneActive(active: Boolean) {
+        if (dualPaneActive == active) return
+        dualPaneActive = active
+        if (active) {
+            ensureDirectoryTreeLoaded()
+        }
+    }
+
+    fun ensureDirectoryTreeLoaded() {
+        val state = _uiState.value
+        if (state.currentFolderId.isNotBlank()) {
+            _uiState.update { cur ->
+                val ancestorIds = cur.breadcrumbs.map { it.id }
+                cur.copy(expandedTreeIds = cur.expandedTreeIds + ancestorIds + cur.currentFolderId)
+            }
+            refreshDirectoryTreeOnly(locateOnComplete = true)
         }
     }
 
@@ -220,10 +291,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             refreshCurrentLocation()
-            if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
+            if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY || dualPaneActive) {
                 refreshDirectoryTreeOnly()
             }
         }
+        refreshStorageUsage()
     }
 
     fun configurePickerMode(config: PickerConfig) {
@@ -301,6 +373,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     cachedNodes,
                     current.categoryFilter,
                     current.quickFilter,
+                    current.colorTagFilter,
+                    current.nodeColorTags,
                     current.sortOption
                 )
                 current.copy(
@@ -383,6 +457,26 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val next = if (_uiState.value.quickFilter == filter) QuickFilter.NONE else filter
         _uiState.update { it.copy(quickFilter = next, previewFileIndex = null) }
         refreshCurrentLocation()
+    }
+
+    fun setColorTagFilter(tag: FolioColorTag?) {
+        val next = if (_uiState.value.colorTagFilter == tag) null else tag
+        _uiState.update { it.copy(colorTagFilter = next, previewFileIndex = null) }
+        refreshCurrentLocation()
+    }
+
+    fun setNodeColorTag(nodeId: String, tag: FolioColorTag?) {
+        _uiState.update { state ->
+            val updated = state.nodeColorTags.toMutableMap()
+            if (tag == null) updated.remove(nodeId) else updated[nodeId] = tag
+            state.copy(nodeColorTags = updated)
+        }
+        viewModelScope.launch {
+            prefs.setNodeColorTag(nodeId, tag?.name)
+            if (_uiState.value.colorTagFilter != null) {
+                refreshCurrentLocation()
+            }
+        }
     }
 
     fun toggleShowHiddenFiles() {
@@ -505,17 +599,207 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         return repository.listSubfoldersOf(folderId, _uiState.value.mountedFolders, _uiState.value.showHiddenFiles)
     }
 
-    fun extractZipArchive(node: FileNode) {
+    fun openExternalPreview(node: FileNode) {
+        _uiState.update { it.copy(externalPreviewNode = node) }
+    }
+
+    fun closeExternalPreview() {
+        _uiState.update { it.copy(externalPreviewNode = null) }
+    }
+
+    fun handleIncomingViewUri(uri: Uri, mimeHint: String?) {
         viewModelScope.launch {
-            val res = repository.extractZipArchive(node)
-            if (res.isSuccess) {
-                val dir = res.getOrNull()
-                showMessage("已解压到「${dir?.name ?: "目标目录"}」")
+            val resolved = repository.resolveIncomingViewUri(uri, mimeHint)
+            if (resolved == null) {
+                showMessage("无法打开该外部文件")
+                return@launch
+            }
+            if (resolved.isDirectory) {
+                navigateToFolder(resolved.id, switchToContent = true)
+            } else {
+                _uiState.update { it.copy(externalPreviewNode = resolved) }
+            }
+        }
+    }
+
+    fun handleIncomingShareUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val destinations = repository.listAllDestinationFolders(_uiState.value.mountedFolders)
+            _uiState.update {
+                it.copy(
+                    pendingIncomingSaveUris = uris,
+                    destinationFolders = destinations
+                )
+            }
+        }
+    }
+
+    fun confirmSaveIncomingShares(destinationFolderId: String) {
+        val uris = _uiState.value.pendingIncomingSaveUris
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            for (uri in uris) {
+                val res = repository.importUriToFolder(uri, destinationFolderId, _uiState.value.mountedFolders)
+                if (res.isSuccess) count++
+            }
+            _uiState.update { it.copy(pendingIncomingSaveUris = emptyList()) }
+            if (count > 0) {
+                showMessage("已保存 $count 个分享文件")
+                navigateToFolder(destinationFolderId, switchToContent = true)
                 refreshCurrentLocation()
+            } else {
+                showMessage("保存分享文件失败")
+            }
+        }
+    }
+
+    fun closeIncomingSharePicker() {
+        _uiState.update { it.copy(pendingIncomingSaveUris = emptyList()) }
+    }
+
+    fun openCompressDialog(nodes: List<FileNode>) {
+        if (nodes.isEmpty()) return
+        _uiState.update { it.copy(compressTargetNodes = nodes) }
+    }
+
+    fun closeCompressDialog() {
+        _uiState.update { it.copy(compressTargetNodes = emptyList()) }
+    }
+
+    fun confirmCompress(archiveName: String, password: String?) {
+        val targets = _uiState.value.compressTargetNodes
+        val destFolderId = _uiState.value.currentFolderId
+        if (targets.isEmpty() || destFolderId.isBlank()) return
+        _uiState.update { it.copy(compressTargetNodes = emptyList(), selectedNodeIds = emptySet()) }
+        showMessage("正在压缩 ${targets.size} 个项目…")
+        viewModelScope.launch {
+            val res = repository.compressNodes(targets, destFolderId, archiveName, password)
+            if (res.isSuccess) {
+                val created = res.getOrNull()
+                val encHint = if (!password.isNullOrEmpty()) "（已加密）" else ""
+                showMessage("已压缩为「${created?.name ?: "$archiveName.zip"}」$encHint")
+                refreshCurrentLocation()
+                refreshStorageUsage()
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "压缩失败")
+            }
+        }
+    }
+
+    fun extractArchive(node: FileNode, mode: ExtractMode, password: String? = null) {
+        if (mode == ExtractMode.PICK_DESTINATION) {
+            viewModelScope.launch {
+                val destinations = repository.listAllDestinationFolders(_uiState.value.mountedFolders)
+                _uiState.update {
+                    it.copy(
+                        pendingExtractArchive = node to password,
+                        destinationFolders = destinations
+                    )
+                }
+            }
+            return
+        }
+        viewModelScope.launch {
+            showMessage("正在解压「${node.name}」…")
+            val res = repository.extractArchive(
+                node = node,
+                mode = mode,
+                destinationFolderId = if (mode == ExtractMode.CURRENT_DIR) _uiState.value.currentFolderId else null,
+                password = password
+            )
+            if (res.isSuccess) {
+                val (dir, count) = res.getOrThrow()
+                showMessage("已解压 $count 个文件到「${dir.name}」")
+                refreshCurrentLocation()
+                refreshStorageUsage()
             } else {
                 showMessage(res.exceptionOrNull()?.message ?: "解压失败")
             }
         }
+    }
+
+    fun executeExtractToDestination(destinationFolderId: String) {
+        val pending = _uiState.value.pendingExtractArchive ?: return
+        val (node, password) = pending
+        _uiState.update { it.copy(pendingExtractArchive = null) }
+        viewModelScope.launch {
+            showMessage("正在解压「${node.name}」…")
+            val res = repository.extractArchive(
+                node = node,
+                mode = ExtractMode.PICK_DESTINATION,
+                destinationFolderId = destinationFolderId,
+                password = password
+            )
+            if (res.isSuccess) {
+                val (dir, count) = res.getOrThrow()
+                showMessage("已解压 $count 个文件到「${dir.name}」")
+                refreshCurrentLocation()
+                refreshStorageUsage()
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "解压失败")
+            }
+        }
+    }
+
+    fun closePendingExtractPicker() {
+        _uiState.update { it.copy(pendingExtractArchive = null) }
+    }
+
+    // Floating macOS-style Clipboard Tray (Cut / Copy across folders)
+    fun stageToClipboard(nodes: List<FileNode>, isCut: Boolean) {
+        if (nodes.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                clipboardNodes = nodes,
+                clipboardIsCut = isCut,
+                selectedNodeIds = emptySet()
+            )
+        }
+        showMessage(if (isCut) "已剪切 ${nodes.size} 项，前往目标目录即可粘贴" else "已复制 ${nodes.size} 项，前往目标目录即可粘贴")
+    }
+
+    fun clearClipboard() {
+        _uiState.update { it.copy(clipboardNodes = emptyList()) }
+    }
+
+    fun pasteClipboardToCurrentFolder() {
+        val nodes = _uiState.value.clipboardNodes
+        val isCut = _uiState.value.clipboardIsCut
+        val destId = _uiState.value.currentFolderId
+        if (nodes.isEmpty() || destId.isBlank()) return
+        viewModelScope.launch {
+            var ok = 0
+            var lastError: String? = null
+            for (node in nodes) {
+                val res = if (isCut) {
+                    repository.moveNode(node, destId, _uiState.value.mountedFolders)
+                } else {
+                    repository.copyNode(node, destId, _uiState.value.mountedFolders)
+                }
+                if (res.isSuccess) ok++ else lastError = res.exceptionOrNull()?.message
+            }
+            _uiState.update {
+                it.copy(
+                    clipboardNodes = if (ok > 0 && isCut) emptyList() else it.clipboardNodes,
+                    previewFileIndex = if (isCut && ok > 0) null else it.previewFileIndex
+                )
+            }
+            if (ok > 0) {
+                showMessage(if (isCut) "已移动 $ok 项到当前目录" else "已粘贴 $ok 项到当前目录")
+                refreshCurrentLocation()
+                refreshStorageUsage()
+            } else {
+                showMessage(lastError ?: "粘贴失败")
+            }
+        }
+    }
+
+    fun openTransferPickerFromClipboard() {
+        val nodes = _uiState.value.clipboardNodes
+        if (nodes.isEmpty()) return
+        openTransferPicker(nodes, isMove = _uiState.value.clipboardIsCut)
     }
 
     fun getSelectedNodes(): List<FileNode> {
@@ -569,7 +853,38 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(deleteTargetNodes = emptyList()) }
     }
 
-    fun confirmDelete() {
+    fun confirmMoveToTrash() {
+        val targets = _uiState.value.deleteTargetNodes
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            var trashedCount = 0
+            var deletedCount = 0
+            for (node in targets) {
+                val res = repository.moveNodeToTrash(node, _uiState.value.mountedFolders)
+                if (res.isSuccess) {
+                    if (res.getOrNull() == true) trashedCount++ else deletedCount++
+                }
+            }
+            val updatedTrash = repository.listTrashItems()
+            _uiState.update {
+                it.copy(
+                    deleteTargetNodes = emptyList(),
+                    selectedNodeIds = emptySet(),
+                    previewFileIndex = null,
+                    trashItems = updatedTrash
+                )
+            }
+            when {
+                trashedCount > 0 -> showMessage("已移入回收站 $trashedCount 项（7 天内可还原）")
+                deletedCount > 0 -> showMessage("已永久删除 $deletedCount 项")
+                else -> showMessage("删除失败")
+            }
+            refreshCurrentLocation()
+            refreshStorageUsage()
+        }
+    }
+
+    fun confirmPermanentDelete() {
         val targets = _uiState.value.deleteTargetNodes
         if (targets.isEmpty()) return
         viewModelScope.launch {
@@ -586,8 +901,131 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     previewFileIndex = null
                 )
             }
-            showMessage("已删除 $successCount 项")
+            showMessage("已彻底删除 $successCount 项")
             refreshCurrentLocation()
+            refreshStorageUsage()
+        }
+    }
+
+    fun openTrashSheet() {
+        _uiState.update { it.copy(showTrashSheet = true) }
+        refreshTrashList()
+    }
+
+    fun closeTrashSheet() {
+        _uiState.update { it.copy(showTrashSheet = false) }
+    }
+
+    fun refreshTrashList() {
+        viewModelScope.launch {
+            val items = repository.listTrashItems()
+            _uiState.update { it.copy(trashItems = items) }
+        }
+    }
+
+    fun restoreTrashItem(item: TrashItem) {
+        viewModelScope.launch {
+            val res = repository.restoreTrashItem(item.id)
+            val updated = repository.listTrashItems()
+            _uiState.update { it.copy(trashItems = updated) }
+            if (res.isSuccess) {
+                showMessage("已还原「${item.originalName}」")
+                refreshCurrentLocation()
+                refreshStorageUsage()
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "还原失败")
+            }
+        }
+    }
+
+    fun deleteTrashItemPermanently(item: TrashItem) {
+        viewModelScope.launch {
+            val res = repository.deleteTrashItemPermanently(item.id)
+            val updated = repository.listTrashItems()
+            _uiState.update { it.copy(trashItems = updated) }
+            if (res.isSuccess) {
+                showMessage("已彻底删除「${item.originalName}」")
+                refreshStorageUsage()
+            } else {
+                showMessage("彻底删除失败")
+            }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val res = repository.emptyTrash()
+            val updated = repository.listTrashItems()
+            _uiState.update { it.copy(trashItems = updated) }
+            if (res.isSuccess) {
+                showMessage("已清空回收站（共释放 ${res.getOrNull() ?: 0} 项）")
+                refreshStorageUsage()
+            } else {
+                showMessage("清空回收站失败")
+            }
+        }
+    }
+
+    fun refreshStorageUsage() {
+        val summary = repository.getStorageUsageSummary()
+        _uiState.update { it.copy(storageUsage = summary) }
+    }
+
+    fun openStorageAnalyzer() {
+        refreshStorageUsage()
+        _uiState.update { it.copy(showStorageAnalyzer = true) }
+        if (_uiState.value.storageAnalysis == null && !_uiState.value.isAnalyzingStorage) {
+            runStorageAnalysis()
+        }
+    }
+
+    fun closeStorageAnalyzer() {
+        _uiState.update { it.copy(showStorageAnalyzer = false) }
+    }
+
+    fun runStorageAnalysis() {
+        if (_uiState.value.isAnalyzingStorage) return
+        _uiState.update { it.copy(isAnalyzingStorage = true) }
+        viewModelScope.launch {
+            val usage = repository.getStorageUsageSummary()
+            val result = repository.analyzeStorage()
+            _uiState.update {
+                it.copy(
+                    storageUsage = usage,
+                    storageAnalysis = result,
+                    isAnalyzingStorage = false
+                )
+            }
+        }
+    }
+
+    fun trashNodeFromAnalyzer(node: FileNode) {
+        viewModelScope.launch {
+            val res = repository.moveNodeToTrash(node, _uiState.value.mountedFolders)
+            if (res.isSuccess) {
+                val updatedTrash = repository.listTrashItems()
+                _uiState.update { state ->
+                    val prev = state.storageAnalysis
+                    val patchedAnalysis = prev?.copy(
+                        largeFiles = prev.largeFiles.filterNot { it.id == node.id },
+                        apkFiles = prev.apkFiles.filterNot { it.id == node.id },
+                        recentDownloads = prev.recentDownloads.filterNot { it.id == node.id },
+                        duplicateGroups = prev.duplicateGroups.mapNotNull { g ->
+                            val rem = g.files.filterNot { it.id == node.id }
+                            if (rem.size >= 2) g.copy(files = rem) else null
+                        }
+                    )
+                    state.copy(
+                        trashItems = updatedTrash,
+                        storageAnalysis = patchedAnalysis,
+                        storageUsage = repository.getStorageUsageSummary()
+                    )
+                }
+                showMessage("已将「${node.name}」移入回收站")
+                refreshCurrentLocation()
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "移除失败")
+            }
         }
     }
 
@@ -627,6 +1065,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     transferTargetNodes = emptyList(),
+                    clipboardNodes = if (ok > 0 && isMove) emptyList() else it.clipboardNodes,
                     selectedNodeIds = emptySet(),
                     previewFileIndex = if (isMove) null else it.previewFileIndex
                 )
@@ -634,6 +1073,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             if (ok > 0) {
                 showMessage(if (isMove) "已移动 $ok 项" else "已复制 $ok 项")
                 refreshCurrentLocation()
+                refreshStorageUsage()
             } else {
                 showMessage(lastError ?: "操作失败")
             }
@@ -805,6 +1245,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 rawNodes,
                 latestState.categoryFilter,
                 latestState.quickFilter,
+                latestState.colorTagFilter,
+                latestState.nodeColorTags,
                 latestState.sortOption
             )
 
@@ -821,8 +1263,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            // Build directory tree ONLY when user is in Directory view!
-            if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
+            // Keep directory tree synced when user is in Directory view OR Wide-screen Dual-Pane split!
+            if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY || dualPaneActive) {
                 refreshDirectoryTreeOnly(locateOnComplete = true)
             }
 
@@ -836,6 +1278,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         enriched,
                         cur.categoryFilter,
                         cur.quickFilter,
+                        cur.colorTagFilter,
+                        cur.nodeColorTags,
                         cur.sortOption
                     )
                     _uiState.update {
@@ -854,6 +1298,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         rawNodes: List<FileNode>,
         categoryFilter: FileCategory,
         quickFilter: QuickFilter,
+        colorTagFilter: FolioColorTag?,
+        nodeColorTags: Map<String, FolioColorTag>,
         sortOption: SortOption
     ): Triple<List<FileNode>, List<FileNode>, Map<FileCategory, Int>> {
         val allFilesUnfiltered = ArrayList<FileNode>(rawNodes.size)
@@ -869,7 +1315,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
         for (node in rawNodes) {
             if (node.isDirectory) {
-                if (categoryFilter == FileCategory.ALL && quickFilter == QuickFilter.NONE) rawFolders.add(node)
+                val colorOk = colorTagFilter == null || nodeColorTags[node.id] == colorTagFilter
+                if (categoryFilter == FileCategory.ALL && quickFilter == QuickFilter.NONE && colorOk) {
+                    rawFolders.add(node)
+                }
             } else {
                 allFilesUnfiltered.add(node)
                 when (node.category) {
@@ -909,7 +1358,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 QuickFilter.RECENT_7D -> file.lastModified >= sevenDaysAgoMs
                 QuickFilter.LARGE_10MB -> file.sizeBytes >= tenMbBytes
             }
-            catOk && quickOk
+            val colorOk = colorTagFilter == null || nodeColorTags[file.id] == colorTagFilter
+            catOk && quickOk && colorOk
         }
 
         return Triple(

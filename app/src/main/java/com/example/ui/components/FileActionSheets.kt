@@ -17,22 +17,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,11 +67,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.ExtractMode
+import com.example.model.FileCategory
 import com.example.model.FileDetailsMeta
 import com.example.model.FileFormatting
 import com.example.model.FileNode
+import com.example.model.FolioColorTag
 import com.example.ui.theme.FolioDangerRed
 import com.example.ui.theme.LocalFolioColors
 
@@ -72,14 +84,18 @@ import com.example.ui.theme.LocalFolioColors
 fun NodeActionBottomSheet(
     node: FileNode,
     isPinned: Boolean,
+    currentColorTag: FolioColorTag? = null,
     isPickerMode: Boolean,
     onDismiss: () -> Unit,
     onPickAttachment: () -> Unit,
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onTogglePin: () -> Unit,
+    onSetColorTag: (FolioColorTag?) -> Unit = {},
     onDetails: () -> Unit,
     onRename: () -> Unit,
+    onCompress: () -> Unit = {},
+    onExtract: (ExtractMode) -> Unit = {},
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit
@@ -99,10 +115,10 @@ fun NodeActionBottomSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             // Header
-            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
                 Text(
                     text = node.name,
                     style = MaterialTheme.typography.titleMedium,
@@ -122,8 +138,71 @@ fun NodeActionBottomSheet(
                 )
             }
 
+            // macOS Finder 6-dot quick color tag bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "颜色标签",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = folioColors.inkMuted
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                FolioColorTag.entries.forEach { tag ->
+                    val selected = tag == currentColorTag
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(tag.colorArgb))
+                            .border(
+                                width = if (selected) 2.2.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White,
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                onSetColorTag(if (selected) null else tag)
+                            }
+                            .testTag("color_tag_${tag.name}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "已选中${tag.label}标签",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+                if (currentColorTag != null) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(folioColors.surfaceSubtle)
+                            .clickable { onSetColorTag(null) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除颜色标签",
+                            tint = folioColors.inkMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider(thickness = 0.75.dp, color = folioColors.hairline)
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             if (!node.isDirectory && isPickerMode) {
                 SheetActionRow(
@@ -147,6 +226,25 @@ fun NodeActionBottomSheet(
                     }
                 )
             } else {
+                if (node.category == FileCategory.ARCHIVE) {
+                    SheetActionRow(
+                        icon = Icons.Rounded.Unarchive,
+                        label = "解压到同名文件夹",
+                        tint = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            onDismiss()
+                            onExtract(ExtractMode.SUBFOLDER)
+                        }
+                    )
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                        label = "解压到指定目录…",
+                        onClick = {
+                            onDismiss()
+                            onExtract(ExtractMode.PICK_DESTINATION)
+                        }
+                    )
+                }
                 SheetActionRow(
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     label = "用其他应用打开",
@@ -166,11 +264,27 @@ fun NodeActionBottomSheet(
             }
 
             SheetActionRow(
-                icon = Icons.Rounded.Info,
-                label = "查看详情",
+                icon = Icons.Rounded.FolderZip,
+                label = "压缩为 ZIP",
                 onClick = {
                     onDismiss()
-                    onDetails()
+                    onCompress()
+                }
+            )
+            SheetActionRow(
+                icon = Icons.Rounded.ContentCut,
+                label = "剪切（跨目录粘贴）",
+                onClick = {
+                    onDismiss()
+                    onMove()
+                }
+            )
+            SheetActionRow(
+                icon = Icons.Rounded.ContentCopy,
+                label = "复制（跨目录粘贴）",
+                onClick = {
+                    onDismiss()
+                    onCopy()
                 }
             )
             SheetActionRow(
@@ -182,29 +296,21 @@ fun NodeActionBottomSheet(
                 }
             )
             SheetActionRow(
-                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                label = "移动到…",
+                icon = Icons.Rounded.Info,
+                label = "查看详情",
                 onClick = {
                     onDismiss()
-                    onMove()
-                }
-            )
-            SheetActionRow(
-                icon = Icons.Rounded.ContentCopy,
-                label = "复制到…",
-                onClick = {
-                    onDismiss()
-                    onCopy()
+                    onDetails()
                 }
             )
             HorizontalDivider(
                 thickness = 0.75.dp,
                 color = folioColors.hairline,
-                modifier = Modifier.padding(vertical = 4.dp)
+                modifier = Modifier.padding(vertical = 3.dp)
             )
             SheetActionRow(
                 icon = Icons.Rounded.DeleteOutline,
-                label = "删除",
+                label = "移入回收站",
                 tint = FolioDangerRed,
                 onClick = {
                     onDismiss()
@@ -599,26 +705,104 @@ fun CreateNoteDialog(
 }
 
 @Composable
-fun DeleteConfirmationDialog(
+fun CompressArchiveDialog(
     targets: List<FileNode>,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: (archiveName: String, password: String?) -> Unit
 ) {
-    val label = if (targets.size == 1) "「${targets.first().name}」" else "这 ${targets.size} 个项目"
+    val defaultName = remember(targets) {
+        if (targets.size == 1) {
+            targets.first().name.substringBeforeLast('.').ifBlank { targets.first().name }
+        } else {
+            "打包归档_${targets.size}项"
+        }
+    }
+    var nameText by remember(defaultName) { mutableStateOf(defaultName) }
+    var passwordText by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("确认删除") },
-        text = { Text("确定要永久删除 $label 吗？此操作无法撤销。") },
+        title = { Text("压缩为 ZIP") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "将把 ${targets.size} 个项目打包到当前目录",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalFolioColors.current.inkMuted
+                )
+                OutlinedTextField(
+                    value = nameText,
+                    onValueChange = { nameText = it },
+                    singleLine = true,
+                    label = { Text("压缩包名称 (.zip)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("compress_name_input")
+                )
+                OutlinedTextField(
+                    value = passwordText,
+                    onValueChange = { passwordText = it },
+                    singleLine = true,
+                    label = { Text("加密密码（选填，留空则不加密）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("compress_password_input")
+                )
+            }
+        },
         confirmButton = {
             Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = FolioDangerRed)
+                onClick = { onConfirm(nameText.trim(), passwordText.takeIf { it.isNotEmpty() }) },
+                enabled = nameText.isNotBlank()
             ) {
-                Text("删除", color = Color.White)
+                Text("开始压缩")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+fun DeleteConfirmationDialog(
+    targets: List<FileNode>,
+    onDismiss: () -> Unit,
+    onConfirmMoveToTrash: () -> Unit,
+    onConfirmPermanentDelete: () -> Unit = onConfirmMoveToTrash
+) {
+    val label = if (targets.size == 1) "「${targets.first().name}」" else "这 ${targets.size} 个项目"
+    val canTrash = targets.any { it.localPath != null }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (canTrash) "移入回收站" else "确认删除") },
+        text = {
+            Text(
+                if (canTrash) {
+                    "将 $label 移入回收站？文件会保留 7 天，随时可一键还原。"
+                } else {
+                    "确定要永久删除 $label 吗？外接存储文件删除后无法撤销。"
+                }
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = if (canTrash) onConfirmMoveToTrash else onConfirmPermanentDelete,
+                colors = ButtonDefaults.buttonColors(containerColor = FolioDangerRed)
+            ) {
+                Text(if (canTrash) "移入回收站" else "永久删除", color = Color.White)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (canTrash) {
+                    TextButton(onClick = onConfirmPermanentDelete) {
+                        Text("彻底删除", color = FolioDangerRed)
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
         }
     )
 }

@@ -25,7 +25,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -34,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -62,12 +66,14 @@ fun FloatingBottomDock(
     searchActive: Boolean,
     selectedCount: Int,
     isPickerMode: Boolean,
+    isDualPane: Boolean = false,
     onSelectMode: (DockViewMode) -> Unit,
     onReselectMode: (DockViewMode) -> Unit,
     onToggleSearch: () -> Unit,
     onOpenCreate: () -> Unit,
     onClearSelection: () -> Unit,
     onShareSelected: () -> Unit,
+    onCompressSelected: () -> Unit = {},
     onMoveSelected: () -> Unit,
     onCopySelected: () -> Unit,
     onDeleteSelected: () -> Unit,
@@ -93,6 +99,7 @@ fun FloatingBottomDock(
                     isPickerMode = isPickerMode,
                     onClearSelection = onClearSelection,
                     onShareSelected = onShareSelected,
+                    onCompressSelected = onCompressSelected,
                     onMoveSelected = onMoveSelected,
                     onCopySelected = onCopySelected,
                     onDeleteSelected = onDeleteSelected,
@@ -116,40 +123,42 @@ fun FloatingBottomDock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        // Two-view synchronized pill switcher: 目录 ↔ 内容
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(folioColors.surfaceSubtle)
-                                .padding(3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DockSegmentItem(
-                                label = "目录",
-                                icon = Icons.Rounded.AccountTree,
-                                selected = activeMode == DockViewMode.DIRECTORY,
-                                onSelect = { onSelectMode(DockViewMode.DIRECTORY) },
-                                onReselect = { onReselectMode(DockViewMode.DIRECTORY) },
-                                tag = "dock_directory_tab"
-                            )
-                            DockSegmentItem(
-                                label = "内容",
-                                icon = Icons.Rounded.GridView,
-                                selected = activeMode == DockViewMode.CONTENT,
-                                onSelect = { onSelectMode(DockViewMode.CONTENT) },
-                                onReselect = { onReselectMode(DockViewMode.CONTENT) },
-                                tag = "dock_content_tab"
+                        // Two-view synchronized pill switcher: 目录 ↔ 内容 (hidden when wide-screen dual-pane shows both simultaneously)
+                        if (!isDualPane) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(folioColors.surfaceSubtle)
+                                    .padding(3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                DockSegmentItem(
+                                    label = "目录",
+                                    icon = Icons.Rounded.AccountTree,
+                                    selected = activeMode == DockViewMode.DIRECTORY,
+                                    onSelect = { onSelectMode(DockViewMode.DIRECTORY) },
+                                    onReselect = { onReselectMode(DockViewMode.DIRECTORY) },
+                                    tag = "dock_directory_tab"
+                                )
+                                DockSegmentItem(
+                                    label = "内容",
+                                    icon = Icons.Rounded.GridView,
+                                    selected = activeMode == DockViewMode.CONTENT,
+                                    onSelect = { onSelectMode(DockViewMode.CONTENT) },
+                                    onReselect = { onReselectMode(DockViewMode.CONTENT) },
+                                    tag = "dock_content_tab"
+                                )
+                            }
+
+                            // Subtle vertical hairline divider
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(folioColors.hairline)
                             )
                         }
-
-                        // Subtle vertical hairline divider
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 2.dp)
-                                .width(1.dp)
-                                .height(22.dp)
-                                .background(folioColors.hairline)
-                        )
 
                         // One-thumb search trigger (48.dp touch target via IconButton)
                         IconButton(
@@ -271,6 +280,7 @@ private fun MultiSelectFloatingBar(
     isPickerMode: Boolean,
     onClearSelection: () -> Unit,
     onShareSelected: () -> Unit,
+    onCompressSelected: () -> Unit,
     onMoveSelected: () -> Unit,
     onCopySelected: () -> Unit,
     onDeleteSelected: () -> Unit,
@@ -284,7 +294,7 @@ private fun MultiSelectFloatingBar(
         border = BorderStroke(1.dp, folioColors.hairlineStrong)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onClearSelection) {
@@ -300,7 +310,7 @@ private fun MultiSelectFloatingBar(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
 
             if (isPickerMode) {
                 Surface(
@@ -330,23 +340,129 @@ private fun MultiSelectFloatingBar(
                     }
                 }
             } else {
-                IconButton(onClick = onShareSelected, modifier = Modifier.testTag("multi_share_button")) {
-                    Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(19.dp))
+                IconButton(onClick = onCompressSelected, modifier = Modifier.testTag("multi_compress_button")) {
+                    Icon(Icons.Rounded.FolderZip, contentDescription = "压缩为 ZIP", modifier = Modifier.size(19.dp))
                 }
                 IconButton(onClick = onMoveSelected, modifier = Modifier.testTag("multi_move_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "移动", modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.ContentCut, contentDescription = "剪切", modifier = Modifier.size(19.dp))
                 }
                 IconButton(onClick = onCopySelected, modifier = Modifier.testTag("multi_copy_button")) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", modifier = Modifier.size(19.dp))
                 }
+                IconButton(onClick = onShareSelected, modifier = Modifier.testTag("multi_share_button")) {
+                    Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(19.dp))
+                }
                 IconButton(onClick = onDeleteSelected, modifier = Modifier.testTag("multi_delete_button")) {
                     Icon(
                         Icons.Rounded.DeleteOutline,
-                        contentDescription = "删除",
+                        contentDescription = "移入回收站",
                         tint = FolioDangerRed,
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * macOS-style floating clipboard capsule shown above the dock whenever files are cut or copied,
+ * allowing effortless cross-directory navigation and 1-tap pasting into the active folder.
+ */
+@Composable
+fun FloatingClipboardTray(
+    itemCount: Int,
+    isCut: Boolean,
+    currentFolderName: String,
+    onPasteHere: () -> Unit,
+    onPickDestination: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
+
+    Surface(
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 78.dp)
+            .shadow(12.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black.copy(alpha = 0.12f))
+            .testTag("floating_clipboard_tray"),
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xF8FFFFFF),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (isCut) Icons.Rounded.ContentCut else Icons.Rounded.ContentCopy,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "${if (isCut) "已剪切" else "已复制"} $itemCount 项",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPasteHere()
+                    }
+                    .testTag("clipboard_paste_here_button"),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primary
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "粘贴到「${currentFolderName.take(8)}」",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onPickDestination,
+                modifier = Modifier.testTag("clipboard_pick_dest_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                    contentDescription = "选择目标目录",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier.testTag("clipboard_clear_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "清空剪贴板",
+                    tint = folioColors.inkMuted,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

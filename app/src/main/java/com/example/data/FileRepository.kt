@@ -6,12 +6,15 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.example.model.BreadcrumbSegment
 import com.example.model.DirectoryTreeEntry
+import com.example.model.DuplicateGroup
+import com.example.model.ExtractMode
 import com.example.model.FileCategory
 import com.example.model.FileDetailsMeta
 import com.example.model.FileFormatting
@@ -20,17 +23,20 @@ import com.example.model.FolderPeekItem
 import com.example.model.FolderSummary
 import com.example.model.MountedFolder
 import com.example.model.SearchScope
+import com.example.model.StorageAnalysisResult
 import com.example.model.StorageShortcut
 import com.example.model.StorageSource
+import com.example.model.StorageUsageSummary
+import com.example.model.TrashItem
 import com.example.model.ZipEntryInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 
 class FileRepository(private val context: Context) {
 
@@ -47,6 +53,8 @@ class FileRepository(private val context: Context) {
         fun pathFromLocalId(id: String): String = id.removePrefix(LOCAL_PREFIX)
         fun uriFromSafId(id: String): Uri = Uri.parse(id.removePrefix(SAF_PREFIX))
     }
+
+    val trashManager = TrashManager(context)
 
     // Fast in-memory caches keyed by path + lastModified to eliminate repetitive disk I/O
     private val summaryCache = ConcurrentHashMap<String, FolderSummary>()
@@ -1707,106 +1715,345 @@ class FileRepository(private val context: Context) {
     }
 
     /**
-     * Safely lists up to 300 entries inside a ZIP/APK/JAR archive without extracting it.
+     * Lists entries inside ZIP / APK / JAR / 7Z / TAR / TAR.GZ / TGZ / GZ / RAR archives
+     * with automatic Windows GBK charset fallback and encryption detection.
      */
-    suspend fun listZipEntries(node: FileNode): List<ZipEntryInfo> = withContext(Dispatchers.IO) {
-        val entries = mutableListOf<ZipEntryInfo>()
-        try {
-            if (node.localPath != null) {
-                val file = File(node.localPath)
-                if (file.exists()) {
-                    ZipFile(file).use { zf ->
-                        val enum = zf.entries()
-                        while (enum.hasMoreElements() && entries.size < 300) {
-                            val e = enum.nextElement()
-                            if (e.name.startsWith("__MACOSX/")) continue
-                            entries.add(
-                                ZipEntryInfo(
-                                    name = e.name.trimEnd('/'),
-                                    isDirectory = e.isDirectory,
-                                    sizeBytes = e.size.coerceAtLeast(0L),
-                                    compressedBytes = e.compressedSize.coerceAtLeast(0L)
-                                )
-                            )
-                        }
-                    }
-                }
-            } else if (node.contentUri != null) {
-                context.contentResolver.openInputStream(node.contentUri)?.use { stream ->
-                    ZipInputStream(stream).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null && entries.size < 300) {
-                            if (!entry.name.startsWith("__MACOSX/")) {
-                                entries.add(
-                                    ZipEntryInfo(
-                                        name = entry.name.trimEnd('/'),
-                                        isDirectory = entry.isDirectory,
-                                        sizeBytes = entry.size.coerceAtLeast(0L),
-                                        compressedBytes = entry.compressedSize.coerceAtLeast(0L)
-                                    )
-                                )
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
+    suspend fun listArchiveEntries(
+        node: FileNode,
+        password: String? = null
+    ): ArchiveListingResult = ArchiveManager.listArchiveEntries(context, node, password)
+
+    suspend fun listZipEntries(node: FileNode): List<ZipEntryInfo> =
+        ArchiveManager.listArchiveEntries(context, node).entries
+
+    /**
+     * Extracts a single entry inside an archive into a cache file and wraps it as a previewable FileNode.
+     */
+    suspend fun extractSingleArchiveEntryToNode(
+        archiveNode: FileNode,
+        entryName: String,
+        password: String? = null
+    ): Result<FileNode> = withContext(Dispatchers.IO) {
+        val res = ArchiveManager.extractSingleEntryToCache(context, archiveNode, entryName, password)
+        res.map { tempFile ->
+            val leafName = entryName.substringAfterLast('/')
+            val mime = FileFormatting.guessMimeType(leafName)
+            val cat = FileFormatting.categorizeFile(leafName, mime)
+            FileNode(
+                id = "archive_entry:${archiveNode.id}::$entryName",
+                name = leafName,
+                isDirectory = false,
+                category = cat,
+                mimeType = mime,
+                sizeBytes = tempFile.length(),
+                lastModified = tempFile.lastModified(),
+                source = StorageSource.WORKSPACE,
+                localPath = tempFile.absolutePath,
+                contentUri = null,
+                parentId = archiveNode.parentId,
+                relativePath = "${archiveNode.name} / $entryName"
+            )
         }
-        entries.sortedWith(compareBy<ZipEntryInfo> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
 
     /**
-     * Extracts a ZIP archive into a clean sibling folder with strict Zip-Slip traversal protection.
+     * Extracts any supported archive (ZIP/7Z/TAR/GZ/RAR) using the chosen ExtractMode.
      */
-    suspend fun extractZipArchive(node: FileNode): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun extractArchive(
+        node: FileNode,
+        mode: ExtractMode = ExtractMode.SUBFOLDER,
+        destinationFolderId: String? = null,
+        password: String? = null
+    ): Result<Pair<File, Int>> = withContext(Dispatchers.IO) {
         try {
-            val parentDir = when {
+            val baseDir = when {
+                destinationFolderId != null && isLocalId(destinationFolderId) -> File(pathFromLocalId(destinationFolderId))
                 node.localPath != null -> File(node.localPath).parentFile ?: workspaceRootFile
                 else -> workspaceRootFile
             }
-            val folderBaseName = node.name.substringBeforeLast('.').ifBlank { "解压文件夹" }
-            val destRoot = uniqueLocalFile(parentDir, folderBaseName, isDir = true)
-            if (!destRoot.mkdirs()) {
-                return@withContext Result.failure(IllegalStateException("无法创建解压目标目录"))
-            }
-            val destCanonical = destRoot.canonicalPath + File.separator
-
-            openNodeInputStream(node)?.use { raw ->
-                ZipInputStream(raw).use { zis ->
-                    val buffer = ByteArray(8192)
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val name = entry.name
-                        if (!name.startsWith("__MACOSX/") && !name.contains("..")) {
-                            val outFile = File(destRoot, name)
-                            val outCanonical = outFile.canonicalPath
-                            if (outCanonical.startsWith(destCanonical)) {
-                                if (entry.isDirectory) {
-                                    outFile.mkdirs()
-                                } else {
-                                    outFile.parentFile?.mkdirs()
-                                    outFile.outputStream().use { out ->
-                                        var len = zis.read(buffer)
-                                        while (len > 0) {
-                                            out.write(buffer, 0, len)
-                                            len = zis.read(buffer)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
+            val destRoot = when (mode) {
+                ExtractMode.CURRENT_DIR -> baseDir
+                ExtractMode.SUBFOLDER, ExtractMode.PICK_DESTINATION -> {
+                    val baseName = node.name
+                        .removeSuffix(".tar.gz").removeSuffix(".TAR.GZ")
+                        .removeSuffix(".tar.bz2").removeSuffix(".tar.xz")
+                        .substringBeforeLast('.')
+                        .ifBlank { "解压文件夹" }
+                    if (mode == ExtractMode.PICK_DESTINATION && destinationFolderId != null) {
+                        baseDir
+                    } else {
+                        uniqueLocalFile(baseDir, baseName, isDir = true)
                     }
                 }
-            } ?: return@withContext Result.failure(IllegalStateException("无法读取压缩包"))
-
-            invalidateCaches()
-            Result.success(destRoot)
+            }
+            val res = ArchiveManager.extractArchiveToDirectory(context, node, destRoot, password)
+            if (res.isSuccess) {
+                invalidateCaches()
+                Result.success(destRoot to (res.getOrNull() ?: 0))
+            } else {
+                Result.failure(res.exceptionOrNull() ?: IllegalStateException("解压失败"))
+            }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun extractZipArchive(node: FileNode): Result<File> =
+        extractArchive(node, ExtractMode.SUBFOLDER).map { it.first }
+
+    /**
+     * Compresses one or more files/folders into a .zip archive in targetFolderId (with optional password).
+     */
+    suspend fun compressNodes(
+        nodes: List<FileNode>,
+        targetFolderId: String,
+        archiveBaseName: String,
+        password: String? = null
+    ): Result<FileNode> = withContext(Dispatchers.IO) {
+        val destDir = if (isLocalId(targetFolderId)) {
+            File(pathFromLocalId(targetFolderId))
+        } else {
+            workspaceRootFile
+        }
+        val res = ArchiveManager.compressNodesToZip(context, nodes, destDir, archiveBaseName, password)
+        res.map { zipFile ->
+            invalidateCaches()
+            fileToNode(zipFile, includeSummary = false)
+        }
+    }
+
+    /**
+     * Soft-deletes a local file/folder into the 7-day recycle bin (falls back to permanent delete for SAF).
+     */
+    suspend fun moveNodeToTrash(
+        node: FileNode,
+        mountedFolders: List<MountedFolder>
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (node.localPath != null) {
+            val f = File(node.localPath)
+            val cPath = f.canonicalPath
+            if (cPath == workspaceRootFile.canonicalPath || cPath == deviceStorageRootFile.canonicalPath) {
+                return@withContext Result.failure(IllegalStateException("无法删除根目录"))
+            }
+            val res = trashManager.moveToTrash(f)
+            invalidateCaches()
+            return@withContext res.map { true }
+        }
+        deleteNode(node, mountedFolders).map { false }
+    }
+
+    suspend fun listTrashItems(): List<TrashItem> = trashManager.listTrashItems()
+
+    suspend fun restoreTrashItem(itemId: String): Result<File> {
+        val res = trashManager.restoreItem(itemId)
+        if (res.isSuccess) invalidateCaches()
+        return res
+    }
+
+    suspend fun deleteTrashItemPermanently(itemId: String): Result<Unit> =
+        trashManager.deletePermanently(itemId)
+
+    suspend fun emptyTrash(): Result<Int> = trashManager.emptyTrash()
+
+    /**
+     * Resolves an external ACTION_VIEW Uri (e.g. from WeChat, QQ, Browser, or system Files)
+     * into a ready-to-preview FileNode.
+     */
+    suspend fun resolveIncomingViewUri(uri: Uri, mimeHint: String? = null): FileNode? = withContext(Dispatchers.IO) {
+        try {
+            if (uri.scheme.equals("file", ignoreCase = true)) {
+                val path = uri.path ?: return@withContext null
+                val file = File(path)
+                if (file.exists() && file.canRead()) {
+                    return@withContext fileToNode(file, includeSummary = file.isDirectory)
+                }
+            }
+            val displayName = queryUriDisplayName(uri)
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "外部文件"
+            val size = queryUriSize(uri)
+            val mime = mimeHint?.takeIf { it.isNotBlank() && it != "*/*" }
+                ?: context.contentResolver.getType(uri)
+                ?: FileFormatting.guessMimeType(displayName)
+            val cat = FileFormatting.categorizeFile(displayName, mime)
+
+            // Copy to preview cache if readable so PDF/ZIP/Office/DWG/Video renderers have fast local seekable File access
+            var cachedPath: String? = null
+            if (size in 1L..(120L * 1024L * 1024L) || size == 0L) {
+                val extDir = File(context.cacheDir, "external_open").apply { mkdirs() }
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+                val tmp = File(extDir, "${uri.toString().hashCode()}_$safeName")
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    if (tmp.exists() && tmp.length() > 0L) {
+                        cachedPath = tmp.absolutePath
+                    }
+                }
+            }
+
+            FileNode(
+                id = "external_view:${uri}",
+                name = displayName,
+                isDirectory = false,
+                category = cat,
+                mimeType = mime,
+                sizeBytes = cachedPath?.let { File(it).length() } ?: size,
+                lastModified = System.currentTimeMillis(),
+                source = StorageSource.SAF_MOUNT,
+                localPath = cachedPath,
+                contentUri = uri,
+                parentId = null,
+                relativePath = "外部应用打开"
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Reads phone internal storage usage via StatFs for the Directory view storage bar.
+     */
+    fun getStorageUsageSummary(): StorageUsageSummary {
+        return try {
+            val target = if (deviceStorageRootFile.exists()) deviceStorageRootFile else workspaceRootFile
+            val stat = StatFs(target.absolutePath)
+            val total = stat.totalBytes
+            val free = stat.availableBytes
+            val used = (total - free).coerceAtLeast(0L)
+            StorageUsageSummary(totalBytes = total, usedBytes = used, freeBytes = free)
+        } catch (_: Exception) {
+            StorageUsageSummary(0L, 0L, 0L)
+        }
+    }
+
+    /**
+     * Scans accessible local storage for large files (>=10MB), duplicate files (size + SHA-256),
+     * APK installers, and recent downloads so users can clean up clutter quickly.
+     */
+    suspend fun analyzeStorage(): StorageAnalysisResult = withContext(Dispatchers.IO) {
+        val roots = buildList {
+            if (hasAllFilesAccess() && deviceStorageRootFile.exists()) {
+                add(deviceStorageRootFile)
+            }
+            if (workspaceRootFile.exists()) {
+                add(workspaceRootFile)
+            }
+        }
+        val allFiles = ArrayList<File>(512)
+        val visited = HashSet<String>()
+        val maxFilesToScan = 6000
+
+        fun scanDir(dir: File, depth: Int) {
+            if (depth > 6 || allFiles.size >= maxFilesToScan) return
+            val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return
+            if (!visited.add(canon)) return
+            val list = dir.listFiles() ?: return
+            for (f in list) {
+                if (allFiles.size >= maxFilesToScan) break
+                val name = f.name
+                if (name.startsWith(".") || name == "Android") continue
+                if (f.isDirectory) {
+                    scanDir(f, depth + 1)
+                } else if (f.isFile) {
+                    allFiles.add(f)
+                }
+            }
+        }
+        roots.forEach { scanDir(it, 0) }
+
+        val tenMb = 10L * 1024L * 1024L
+        val largeFiles = allFiles
+            .filter { it.length() >= tenMb }
+            .sortedByDescending { it.length() }
+            .take(50)
+            .map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
+
+        val apkFiles = allFiles
+            .filter { it.extension.equals("apk", ignoreCase = true) }
+            .sortedByDescending { it.lastModified() }
+            .take(50)
+            .map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
+
+        val downloadDir = File(deviceStorageRootFile, "Download")
+        val downloadCanon = runCatching { downloadDir.canonicalPath }.getOrNull()
+        val recentDownloads = if (downloadCanon != null && downloadDir.exists()) {
+            allFiles
+                .filter { it.absolutePath.startsWith(downloadCanon) }
+                .sortedByDescending { it.lastModified() }
+                .take(40)
+                .map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
+        } else {
+            allFiles
+                .sortedByDescending { it.lastModified() }
+                .take(30)
+                .map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
+        }
+
+        // Duplicate detection: group by exact size (> 4KB), then verify with fast head+tail+size SHA-256 fingerprint
+        val bySize = allFiles
+            .filter { it.length() > 4096L }
+            .groupBy { it.length() }
+            .filterValues { it.size >= 2 }
+
+        val duplicateGroups = ArrayList<DuplicateGroup>()
+        for ((sizeBytes, candidates) in bySize.entries.sortedByDescending { it.key * it.value.size }.take(80)) {
+            val byHash = candidates.groupBy { computeQuickFileFingerprint(it) }
+                .filterKeys { it != null }
+                .filterValues { it.size >= 2 }
+            for ((hash, dupFiles) in byHash) {
+                duplicateGroups.add(
+                    DuplicateGroup(
+                        hashKey = hash!!,
+                        sizeBytes = sizeBytes,
+                        files = dupFiles
+                            .sortedByDescending { it.lastModified() }
+                            .map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
+                    )
+                )
+            }
+            if (duplicateGroups.size >= 30) break
+        }
+
+        StorageAnalysisResult(
+            largeFiles = largeFiles,
+            duplicateGroups = duplicateGroups.sortedByDescending { it.sizeBytes * (it.files.size - 1) },
+            apkFiles = apkFiles,
+            recentDownloads = recentDownloads,
+            scannedFilesCount = allFiles.size
+        )
+    }
+
+    private fun computeQuickFileFingerprint(file: File): String? {
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            val len = file.length()
+            md.update(len.toString().toByteArray())
+            val buf = ByteArray(16384)
+            file.inputStream().use { input ->
+                val headRead = input.read(buf)
+                if (headRead > 0) md.update(buf, 0, headRead)
+                if (len > 32768L) {
+                    val toSkip = len - headRead - 16384L
+                    if (toSkip > 0L) input.skip(toSkip)
+                    val tailRead = input.read(buf)
+                    if (tailRead > 0) md.update(buf, 0, tailRead)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryUriSize(uri: Uri): Long {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
         }
     }
 

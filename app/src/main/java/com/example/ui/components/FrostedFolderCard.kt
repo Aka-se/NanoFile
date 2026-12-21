@@ -66,6 +66,7 @@ import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.FolderPeekItem
+import com.example.model.FolioColorTag
 import com.example.ui.theme.FolioPdfSoft
 import com.example.ui.theme.FolioPdfTint
 import com.example.ui.theme.FolioTableSoft
@@ -123,6 +124,7 @@ fun FrostedFolderCard(
     folder: FileNode,
     isPinned: Boolean,
     isHighlighted: Boolean = false,
+    colorTag: FolioColorTag? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -352,13 +354,26 @@ fun FrostedFolderCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Text(
-                text = folder.name,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (colorTag != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(colorTag.colorArgb))
+                    )
+                }
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Spacer(modifier = Modifier.height(2.dp))
 

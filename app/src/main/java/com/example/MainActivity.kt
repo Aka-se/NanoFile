@@ -21,14 +21,19 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DockViewMode
 import com.example.model.FileNode
 import com.example.model.PickerConfig
+import com.example.ui.components.CompressArchiveDialog
 import com.example.ui.components.CreateAndImportSheet
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateNoteDialog
@@ -50,13 +56,17 @@ import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.DestinationFolderPickerSheet
 import com.example.ui.components.FileDetailsSheet
 import com.example.ui.components.FloatingBottomDock
+import com.example.ui.components.FloatingClipboardTray
 import com.example.ui.components.FolioTopHeader
 import com.example.ui.components.NodeActionBottomSheet
 import com.example.ui.components.RenameNodeDialog
+import com.example.ui.components.StorageAnalyzerSheet
+import com.example.ui.components.TrashBottomSheet
 import com.example.ui.screens.ContentView
 import com.example.ui.screens.DirectoryView
 import com.example.ui.screens.FilePreviewOverlay
 import com.example.ui.theme.FolioTheme
+import com.example.ui.theme.LocalFolioColors
 import com.example.viewmodel.FolioViewModel
 
 class MainActivity : ComponentActivity() {
@@ -76,8 +86,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        val pickerConfig = parsePickerIntent(intent)
-        viewModel.configurePickerMode(pickerConfig)
+        handleIncomingIntent(intent)
 
         setContent {
             FolioTheme {
@@ -129,7 +138,41 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        viewModel.configurePickerMode(parsePickerIntent(intent))
+        handleIncomingIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleIncomingIntent(intent: Intent?) {
+        val pickerConfig = parsePickerIntent(intent)
+        viewModel.configurePickerMode(pickerConfig)
+        if (intent == null) return
+
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                viewModel.handleIncomingViewUri(uri, intent.type)
+            }
+            Intent.ACTION_SEND -> {
+                val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    viewModel.handleIncomingShareUris(listOf(streamUri))
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val streamUris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                }
+                if (streamUris.isNotEmpty()) {
+                    viewModel.handleIncomingShareUris(streamUris)
+                }
+            }
+        }
     }
 
     private fun parsePickerIntent(intent: Intent?): PickerConfig {
@@ -267,8 +310,12 @@ fun FolioApp(
         viewModel.clearSnackbar()
     }
 
-    // System back button hierarchy: Multi-select -> Search -> Navigate Up
-    BackHandler(enabled = state.previewFileIndex == null && (state.isMultiSelecting || state.searchActive || state.canNavigateUp)) {
+    // System back button hierarchy: External Preview -> Multi-select -> Search -> Navigate Up
+    BackHandler(
+        enabled = state.previewFileIndex == null &&
+            state.externalPreviewNode == null &&
+            (state.isMultiSelecting || state.searchActive || state.canNavigateUp)
+    ) {
         when {
             state.isMultiSelecting -> viewModel.clearSelection()
             state.searchActive -> viewModel.toggleSearchActive(false)
@@ -276,17 +323,26 @@ fun FolioApp(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        val isDualPane = maxWidth >= 680.dp
+        val folioColors = LocalFolioColors.current
+
+        LaunchedEffect(isDualPane) {
+            viewModel.setDualPaneActive(isDualPane)
+        }
+
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = Modifier.padding(bottom = 86.dp)
+                    modifier = Modifier.padding(
+                        bottom = if (state.clipboardNodes.isNotEmpty() && !state.isMultiSelecting) 144.dp else 86.dp
+                    )
                 )
             }
         ) { innerPadding ->
@@ -299,7 +355,7 @@ fun FolioApp(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 920.dp)
+                        .widthIn(max = if (isDualPane) 1280.dp else 920.dp)
                 ) {
                     // Shared spatial header synchronized across both Directory & Content views
                     FolioTopHeader(
@@ -309,7 +365,7 @@ fun FolioApp(
                         currentFolderId = state.currentFolderId,
                         isCurrentPinned = state.isCurrentPinned,
                         canNavigateUp = state.canNavigateUp,
-                        dockViewMode = state.dockViewMode,
+                        dockViewMode = if (isDualPane) DockViewMode.CONTENT else state.dockViewMode,
                         navDirection = state.navDirection,
                         pickerConfig = state.pickerConfig,
                         isScrolled = isHeaderScrolled,
@@ -321,91 +377,208 @@ fun FolioApp(
                         onCancelPicker = onCancelPicker
                     )
 
-                    // Synchronized dual-view content area (NO horizontal swipe here — reserved for file preview!)
-                    Crossfade(
-                        targetState = state.dockViewMode,
-                        animationSpec = tween(durationMillis = 130),
-                        label = "dock_view_crossfade",
-                        modifier = Modifier.weight(1f)
-                    ) { mode ->
-                        when (mode) {
-                            DockViewMode.DIRECTORY -> {
-                                DirectoryView(
-                                    hasAllFilesAccess = state.hasAllFilesAccess,
-                                    deviceShortcuts = state.deviceShortcuts,
-                                    treeEntries = state.directoryTree,
-                                    pinnedNodes = state.pinnedNodes,
-                                    recentNodes = state.recentNodes,
-                                    mountedFolders = state.mountedFolders,
-                                    currentFolderId = state.currentFolderId,
-                                    showHiddenFiles = state.showHiddenFiles,
-                                    locateCurrentSignal = state.directoryLocateSignal,
-                                    scrollToTopSignal = state.directoryScrollTopSignal,
-                                    onRequestAllFilesAccess = onRequestAllFilesAccess,
-                                    onSelectFolder = { id, switchToContent ->
-                                        viewModel.navigateToFolder(id, switchToContent)
-                                    },
-                                    onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
-                                    onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
-                                    onMountDeviceFolder = { mountTreeLauncher.launch(null) },
-                                    onUnmountFolder = { viewModel.unmountFolder(it) },
-                                    onFolderLongClick = { contextMenuNode = it },
-                                    onScrolledChanged = { isHeaderScrolled = it }
-                                )
-                            }
-                            DockViewMode.CONTENT -> {
-                                ContentView(
-                                    currentFolderId = state.currentFolderId,
-                                    navDirection = state.navDirection,
-                                    scrollToTopSignal = state.contentScrollTopSignal,
-                                    hasAllFilesAccess = state.hasAllFilesAccess,
-                                    subfolders = state.subfolders,
-                                    files = state.files,
-                                    countsByCategory = state.allCurrentFilesCountByCategory,
-                                    pinnedIds = state.pinnedFolderIds,
-                                    selectedNodeIds = state.selectedNodeIds,
-                                    layoutMode = state.layoutMode,
-                                    sortOption = state.sortOption,
-                                    categoryFilter = state.categoryFilter,
-                                    quickFilter = state.quickFilter,
-                                    showHiddenFiles = state.showHiddenFiles,
-                                    searchActive = state.searchActive,
-                                    searchQuery = state.searchQuery,
-                                    searchScope = state.searchScope,
-                                    foldersSectionExpanded = state.foldersSectionExpanded,
-                                    isSearchingOrCrossFolder = state.isSearchingOrCrossFolder,
-                                    onRequestAllFilesAccess = onRequestAllFilesAccess,
-                                    onSearchQueryChange = { viewModel.updateSearchQuery(it) },
-                                    onToggleSearch = { viewModel.toggleSearchActive(it) },
-                                    onScopeChange = { viewModel.setSearchScope(it) },
-                                    onCategoryChange = { viewModel.setCategoryFilter(it) },
-                                    onQuickFilterChange = { viewModel.setQuickFilter(it) },
-                                    onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
-                                    onSortChange = { viewModel.setSortOption(it) },
-                                    onToggleLayout = { viewModel.toggleLayoutMode() },
-                                    onToggleFoldersExpanded = { viewModel.toggleFoldersSectionExpanded() },
-                                    onFolderClick = { folder ->
-                                        viewModel.navigateToFolder(folder.id, switchToContent = true)
-                                    },
-                                    onFolderLongClick = { folder -> contextMenuNode = folder },
-                                    onFileClick = { file ->
-                                        if (state.isMultiSelecting) {
-                                            viewModel.toggleSelection(file.id)
-                                        } else {
-                                            viewModel.openFilePreview(file)
-                                        }
-                                    },
-                                    onFileLongClick = { file ->
+                    if (isDualPane) {
+                        // Adaptive Wide-Screen / Landscape Finder Split-View: Directory Tree left + Content right
+                        Row(modifier = Modifier.weight(1f)) {
+                            DirectoryView(
+                                hasAllFilesAccess = state.hasAllFilesAccess,
+                                deviceShortcuts = state.deviceShortcuts,
+                                treeEntries = state.directoryTree,
+                                pinnedNodes = state.pinnedNodes,
+                                recentNodes = state.recentNodes,
+                                mountedFolders = state.mountedFolders,
+                                nodeColorTags = state.nodeColorTags,
+                                storageUsage = state.storageUsage,
+                                trashCount = state.trashItems.size,
+                                isDualPane = true,
+                                currentFolderId = state.currentFolderId,
+                                showHiddenFiles = state.showHiddenFiles,
+                                locateCurrentSignal = state.directoryLocateSignal,
+                                scrollToTopSignal = state.directoryScrollTopSignal,
+                                onRequestAllFilesAccess = onRequestAllFilesAccess,
+                                onSelectFolder = { id, _ ->
+                                    viewModel.navigateToFolder(id, switchToContent = false)
+                                },
+                                onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
+                                onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
+                                onOpenStorageAnalyzer = { viewModel.openStorageAnalyzer() },
+                                onOpenTrash = { viewModel.openTrashSheet() },
+                                onMountDeviceFolder = { mountTreeLauncher.launch(null) },
+                                onUnmountFolder = { viewModel.unmountFolder(it) },
+                                onFolderLongClick = { contextMenuNode = it },
+                                modifier = Modifier
+                                    .width(296.dp)
+                                    .fillMaxHeight()
+                            )
+                            VerticalDivider(
+                                thickness = 0.8.dp,
+                                color = folioColors.hairline
+                            )
+                            ContentView(
+                                currentFolderId = state.currentFolderId,
+                                navDirection = state.navDirection,
+                                scrollToTopSignal = state.contentScrollTopSignal,
+                                hasAllFilesAccess = state.hasAllFilesAccess,
+                                subfolders = state.subfolders,
+                                files = state.files,
+                                countsByCategory = state.allCurrentFilesCountByCategory,
+                                pinnedIds = state.pinnedFolderIds,
+                                selectedNodeIds = state.selectedNodeIds,
+                                layoutMode = state.layoutMode,
+                                sortOption = state.sortOption,
+                                categoryFilter = state.categoryFilter,
+                                quickFilter = state.quickFilter,
+                                colorTagFilter = state.colorTagFilter,
+                                nodeColorTags = state.nodeColorTags,
+                                showHiddenFiles = state.showHiddenFiles,
+                                searchActive = state.searchActive,
+                                searchQuery = state.searchQuery,
+                                searchScope = state.searchScope,
+                                foldersSectionExpanded = state.foldersSectionExpanded,
+                                isSearchingOrCrossFolder = state.isSearchingOrCrossFolder,
+                                onRequestAllFilesAccess = onRequestAllFilesAccess,
+                                onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                                onToggleSearch = { viewModel.toggleSearchActive(it) },
+                                onScopeChange = { viewModel.setSearchScope(it) },
+                                onCategoryChange = { viewModel.setCategoryFilter(it) },
+                                onQuickFilterChange = { viewModel.setQuickFilter(it) },
+                                onColorTagFilterChange = { viewModel.setColorTagFilter(it) },
+                                onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
+                                onSortChange = { viewModel.setSortOption(it) },
+                                onToggleLayout = { viewModel.toggleLayoutMode() },
+                                onToggleFoldersExpanded = { viewModel.toggleFoldersSectionExpanded() },
+                                onFolderClick = { folder ->
+                                    viewModel.navigateToFolder(folder.id, switchToContent = false)
+                                },
+                                onFolderLongClick = { folder -> contextMenuNode = folder },
+                                onFileClick = { file ->
+                                    if (state.isMultiSelecting) {
                                         viewModel.toggleSelection(file.id)
-                                    },
-                                    onDragSelectFile = { nodeId -> viewModel.addSelection(nodeId) },
-                                    onFileMoreClick = { file -> contextMenuNode = file },
-                                    onOpenCreateSheet = { viewModel.setShowCreateSheet(true) },
-                                    onScrolledChanged = { isHeaderScrolled = it }
-                                )
+                                    } else {
+                                        viewModel.openFilePreview(file)
+                                    }
+                                },
+                                onFileLongClick = { file ->
+                                    viewModel.toggleSelection(file.id)
+                                },
+                                onDragSelectFile = { nodeId -> viewModel.addSelection(nodeId) },
+                                onFileMoreClick = { file -> contextMenuNode = file },
+                                onOpenCreateSheet = { viewModel.setShowCreateSheet(true) },
+                                onScrolledChanged = { isHeaderScrolled = it },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    } else {
+                        // Synchronized dual-view content area (NO horizontal swipe here — reserved for file preview!)
+                        Crossfade(
+                            targetState = state.dockViewMode,
+                            animationSpec = tween(durationMillis = 130),
+                            label = "dock_view_crossfade",
+                            modifier = Modifier.weight(1f)
+                        ) { mode ->
+                            when (mode) {
+                                DockViewMode.DIRECTORY -> {
+                                    DirectoryView(
+                                        hasAllFilesAccess = state.hasAllFilesAccess,
+                                        deviceShortcuts = state.deviceShortcuts,
+                                        treeEntries = state.directoryTree,
+                                        pinnedNodes = state.pinnedNodes,
+                                        recentNodes = state.recentNodes,
+                                        mountedFolders = state.mountedFolders,
+                                        nodeColorTags = state.nodeColorTags,
+                                        storageUsage = state.storageUsage,
+                                        trashCount = state.trashItems.size,
+                                        isDualPane = false,
+                                        currentFolderId = state.currentFolderId,
+                                        showHiddenFiles = state.showHiddenFiles,
+                                        locateCurrentSignal = state.directoryLocateSignal,
+                                        scrollToTopSignal = state.directoryScrollTopSignal,
+                                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                                        onSelectFolder = { id, switchToContent ->
+                                            viewModel.navigateToFolder(id, switchToContent)
+                                        },
+                                        onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
+                                        onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
+                                        onOpenStorageAnalyzer = { viewModel.openStorageAnalyzer() },
+                                        onOpenTrash = { viewModel.openTrashSheet() },
+                                        onMountDeviceFolder = { mountTreeLauncher.launch(null) },
+                                        onUnmountFolder = { viewModel.unmountFolder(it) },
+                                        onFolderLongClick = { contextMenuNode = it },
+                                        onScrolledChanged = { isHeaderScrolled = it }
+                                    )
+                                }
+                                DockViewMode.CONTENT -> {
+                                    ContentView(
+                                        currentFolderId = state.currentFolderId,
+                                        navDirection = state.navDirection,
+                                        scrollToTopSignal = state.contentScrollTopSignal,
+                                        hasAllFilesAccess = state.hasAllFilesAccess,
+                                        subfolders = state.subfolders,
+                                        files = state.files,
+                                        countsByCategory = state.allCurrentFilesCountByCategory,
+                                        pinnedIds = state.pinnedFolderIds,
+                                        selectedNodeIds = state.selectedNodeIds,
+                                        layoutMode = state.layoutMode,
+                                        sortOption = state.sortOption,
+                                        categoryFilter = state.categoryFilter,
+                                        quickFilter = state.quickFilter,
+                                        colorTagFilter = state.colorTagFilter,
+                                        nodeColorTags = state.nodeColorTags,
+                                        showHiddenFiles = state.showHiddenFiles,
+                                        searchActive = state.searchActive,
+                                        searchQuery = state.searchQuery,
+                                        searchScope = state.searchScope,
+                                        foldersSectionExpanded = state.foldersSectionExpanded,
+                                        isSearchingOrCrossFolder = state.isSearchingOrCrossFolder,
+                                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                                        onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                                        onToggleSearch = { viewModel.toggleSearchActive(it) },
+                                        onScopeChange = { viewModel.setSearchScope(it) },
+                                        onCategoryChange = { viewModel.setCategoryFilter(it) },
+                                        onQuickFilterChange = { viewModel.setQuickFilter(it) },
+                                        onColorTagFilterChange = { viewModel.setColorTagFilter(it) },
+                                        onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
+                                        onSortChange = { viewModel.setSortOption(it) },
+                                        onToggleLayout = { viewModel.toggleLayoutMode() },
+                                        onToggleFoldersExpanded = { viewModel.toggleFoldersSectionExpanded() },
+                                        onFolderClick = { folder ->
+                                            viewModel.navigateToFolder(folder.id, switchToContent = true)
+                                        },
+                                        onFolderLongClick = { folder -> contextMenuNode = folder },
+                                        onFileClick = { file ->
+                                            if (state.isMultiSelecting) {
+                                                viewModel.toggleSelection(file.id)
+                                            } else {
+                                                viewModel.openFilePreview(file)
+                                            }
+                                        },
+                                        onFileLongClick = { file ->
+                                            viewModel.toggleSelection(file.id)
+                                        },
+                                        onDragSelectFile = { nodeId -> viewModel.addSelection(nodeId) },
+                                        onFileMoreClick = { file -> contextMenuNode = file },
+                                        onOpenCreateSheet = { viewModel.setShowCreateSheet(true) },
+                                        onScrolledChanged = { isHeaderScrolled = it }
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                // macOS-Style Floating Clipboard Tray (Cut / Copy across folders)
+                if (state.clipboardNodes.isNotEmpty() && !state.isMultiSelecting) {
+                    FloatingClipboardTray(
+                        itemCount = state.clipboardNodes.size,
+                        isCut = state.clipboardIsCut,
+                        currentFolderName = state.currentFolderNode?.name ?: "当前目录",
+                        onPasteHere = { viewModel.pasteClipboardToCurrentFolder() },
+                        onPickDestination = { viewModel.openTransferPickerFromClipboard() },
+                        onClear = { viewModel.clearClipboard() },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
                 }
 
                 // Floating Translucent Capsule Bottom Dock (Samsung one-handed reach)
@@ -414,6 +587,7 @@ fun FolioApp(
                     searchActive = state.searchActive,
                     selectedCount = state.selectedNodeIds.size,
                     isPickerMode = state.pickerConfig.isPickerMode,
+                    isDualPane = isDualPane,
                     onSelectMode = { viewModel.setDockViewMode(it) },
                     onReselectMode = { viewModel.requestScrollToTop(it) },
                     onToggleSearch = { viewModel.toggleSearchActive() },
@@ -424,11 +598,14 @@ fun FolioApp(
                         onShareNodes(selected)
                         viewModel.clearSelection()
                     },
+                    onCompressSelected = {
+                        viewModel.openCompressDialog(viewModel.getSelectedNodes())
+                    },
                     onMoveSelected = {
-                        viewModel.openTransferPicker(viewModel.getSelectedNodes(), isMove = true)
+                        viewModel.stageToClipboard(viewModel.getSelectedNodes(), isCut = true)
                     },
                     onCopySelected = {
-                        viewModel.openTransferPicker(viewModel.getSelectedNodes(), isMove = false)
+                        viewModel.stageToClipboard(viewModel.getSelectedNodes(), isCut = false)
                     },
                     onDeleteSelected = {
                         viewModel.openDeleteConfirmation(viewModel.getSelectedNodes())
@@ -455,12 +632,43 @@ fun FolioApp(
                 onShare = { file -> onShareNodes(listOf(file)) },
                 onDetails = { file -> viewModel.openDetails(file) },
                 onRename = { file -> viewModel.openRenameDialog(file) },
-                onMove = { file -> viewModel.openTransferPicker(listOf(file), isMove = true) },
-                onCopy = { file -> viewModel.openTransferPicker(listOf(file), isMove = false) },
+                onCompress = { file -> viewModel.openCompressDialog(listOf(file)) },
+                onMove = { file -> viewModel.stageToClipboard(listOf(file), isCut = true) },
+                onCopy = { file -> viewModel.stageToClipboard(listOf(file), isCut = false) },
                 onDelete = { file -> viewModel.openDeleteConfirmation(listOf(file)) },
                 onSaveText = { file, text -> viewModel.saveEditedText(file, text) },
-                onExtractZip = { file -> viewModel.extractZipArchive(file) },
+                onExtractArchive = { file, mode, password ->
+                    viewModel.extractArchive(file, mode, password)
+                },
                 onPickAttachment = { file -> onReturnPickedFiles(listOf(file)) }
+            )
+        }
+
+        // External ACTION_VIEW / Storage Analyzer Single-File Preview Overlay
+        state.externalPreviewNode?.let { externalNode ->
+            FilePreviewOverlay(
+                files = listOf(externalNode),
+                initialIndex = 0,
+                repository = viewModel.repository,
+                pickerConfig = PickerConfig(),
+                onPageChanged = {},
+                onClose = { viewModel.closeExternalPreview() },
+                onOpenWithExternal = { file -> onOpenExternal(file) },
+                onShare = { file -> onShareNodes(listOf(file)) },
+                onDetails = { file -> viewModel.openDetails(file) },
+                onRename = { file -> viewModel.openRenameDialog(file) },
+                onCompress = { file -> viewModel.openCompressDialog(listOf(file)) },
+                onMove = { file -> viewModel.stageToClipboard(listOf(file), isCut = true) },
+                onCopy = { file -> viewModel.stageToClipboard(listOf(file), isCut = false) },
+                onDelete = { file ->
+                    viewModel.closeExternalPreview()
+                    viewModel.openDeleteConfirmation(listOf(file))
+                },
+                onSaveText = { file, text -> viewModel.saveEditedText(file, text) },
+                onExtractArchive = { file, mode, password ->
+                    viewModel.extractArchive(file, mode, password)
+                },
+                onPickAttachment = {}
             )
         }
 
@@ -469,16 +677,20 @@ fun FolioApp(
             NodeActionBottomSheet(
                 node = node,
                 isPinned = node.id in state.pinnedFolderIds,
+                currentColorTag = state.nodeColorTags[node.id],
                 isPickerMode = state.pickerConfig.isPickerMode,
                 onDismiss = { contextMenuNode = null },
                 onPickAttachment = { onReturnPickedFiles(listOf(node)) },
                 onOpenExternal = { onOpenExternal(node) },
                 onShare = { onShareNodes(listOf(node)) },
                 onTogglePin = { viewModel.togglePinFolder(node.id) },
+                onSetColorTag = { tag -> viewModel.setNodeColorTag(node.id, tag) },
                 onDetails = { viewModel.openDetails(node) },
                 onRename = { viewModel.openRenameDialog(node) },
-                onMove = { viewModel.openTransferPicker(listOf(node), isMove = true) },
-                onCopy = { viewModel.openTransferPicker(listOf(node), isMove = false) },
+                onCompress = { viewModel.openCompressDialog(listOf(node)) },
+                onExtract = { mode -> viewModel.extractArchive(node, mode) },
+                onMove = { viewModel.stageToClipboard(listOf(node), isCut = true) },
+                onCopy = { viewModel.stageToClipboard(listOf(node), isCut = false) },
                 onDelete = { viewModel.openDeleteConfirmation(listOf(node)) }
             )
         }
@@ -509,6 +721,33 @@ fun FolioApp(
             )
         }
 
+        // 7-Day Recycle Bin Bottom Sheet
+        if (state.showTrashSheet) {
+            TrashBottomSheet(
+                items = state.trashItems,
+                onDismiss = { viewModel.closeTrashSheet() },
+                onRestore = { viewModel.restoreTrashItem(it) },
+                onDeletePermanently = { viewModel.deleteTrashItemPermanently(it) },
+                onEmptyTrash = { viewModel.emptyTrash() }
+            )
+        }
+
+        // Storage Space Analyzer Bottom Sheet
+        if (state.showStorageAnalyzer) {
+            StorageAnalyzerSheet(
+                usage = state.storageUsage,
+                analysis = state.storageAnalysis,
+                isAnalyzing = state.isAnalyzingStorage,
+                onDismiss = { viewModel.closeStorageAnalyzer() },
+                onRefresh = { viewModel.runStorageAnalysis() },
+                onPreviewNode = { node ->
+                    viewModel.closeStorageAnalyzer()
+                    viewModel.openExternalPreview(node)
+                },
+                onTrashNode = { node -> viewModel.trashNodeFromAnalyzer(node) }
+            )
+        }
+
         // File Details Sheet
         state.detailsTargetNode?.let { detailNode ->
             FileDetailsSheet(
@@ -526,6 +765,35 @@ fun FolioApp(
                 destinations = state.destinationFolders,
                 onDismiss = { viewModel.closeTransferPicker() },
                 onSelectDestination = { destId -> viewModel.executeTransfer(destId) }
+            )
+        }
+
+        // Extract-to-Destination Folder Picker Sheet
+        if (state.pendingExtractArchive != null) {
+            DestinationFolderPickerSheet(
+                title = "选择解压目标目录",
+                destinations = state.destinationFolders,
+                onDismiss = { viewModel.closePendingExtractPicker() },
+                onSelectDestination = { destId -> viewModel.executeExtractToDestination(destId) }
+            )
+        }
+
+        // Incoming Share-to-简匣 Destination Folder Picker Sheet
+        if (state.pendingIncomingSaveUris.isNotEmpty()) {
+            DestinationFolderPickerSheet(
+                title = "保存 ${state.pendingIncomingSaveUris.size} 个分享文件到…",
+                destinations = state.destinationFolders,
+                onDismiss = { viewModel.closeIncomingSharePicker() },
+                onSelectDestination = { destId -> viewModel.confirmSaveIncomingShares(destId) }
+            )
+        }
+
+        // Compress to ZIP Dialog (with optional password encryption)
+        if (state.compressTargetNodes.isNotEmpty()) {
+            CompressArchiveDialog(
+                targets = state.compressTargetNodes,
+                onDismiss = { viewModel.closeCompressDialog() },
+                onConfirm = { name, pwd -> viewModel.confirmCompress(name, pwd) }
             )
         }
 
@@ -554,12 +822,13 @@ fun FolioApp(
             )
         }
 
-        // Delete Confirmation Dialog
+        // Delete / Move-to-Trash Confirmation Dialog
         if (state.deleteTargetNodes.isNotEmpty()) {
             DeleteConfirmationDialog(
                 targets = state.deleteTargetNodes,
                 onDismiss = { viewModel.closeDeleteConfirmation() },
-                onConfirm = { viewModel.confirmDelete() }
+                onConfirmMoveToTrash = { viewModel.confirmMoveToTrash() },
+                onConfirmPermanentDelete = { viewModel.confirmPermanentDelete() }
             )
         }
     }

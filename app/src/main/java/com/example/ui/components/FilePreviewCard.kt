@@ -64,6 +64,7 @@ import com.example.data.ThumbnailCache
 import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
+import com.example.model.FolioColorTag
 import com.example.ui.theme.FolioImageSoft
 import com.example.ui.theme.FolioImageTint
 import com.example.ui.theme.FolioPdfSoft
@@ -87,6 +88,7 @@ fun FileVisualGridCard(
     isSelected: Boolean,
     isMultiSelecting: Boolean,
     showPathBadge: Boolean = false,
+    colorTag: FolioColorTag? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit,
@@ -125,13 +127,26 @@ fun FileVisualGridCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = file.name.substringBeforeLast('.').ifBlank { file.name },
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (colorTag != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(colorTag.colorArgb))
+                            )
+                        }
+                        Text(
+                            text = file.name.substringBeforeLast('.').ifBlank { file.name },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.height(1.dp))
                     Text(
                         text = buildString {
@@ -250,6 +265,7 @@ fun FileVisualListRow(
     isSelected: Boolean,
     isMultiSelecting: Boolean,
     showPathBadge: Boolean = false,
+    colorTag: FolioColorTag? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit,
@@ -302,13 +318,26 @@ fun FileVisualListRow(
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (colorTag != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(colorTag.colorArgb))
+                        )
+                    }
+                    Text(
+                        text = file.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

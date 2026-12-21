@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -158,9 +159,12 @@ fun PptxPageViewer(
         return
     }
 
+    val slidesListState = rememberLazyListState()
+
     Box(modifier = Modifier.fillMaxSize()) {
         // Pure PDF-style vertical stream of exact-aspect-ratio slide page sheets
         LazyColumn(
+            state = slidesListState,
             modifier = Modifier
                 .fillMaxSize()
                 .background(folioColors.surfaceSubtle)
@@ -182,6 +186,12 @@ fun PptxPageViewer(
                 )
             }
         }
+
+        VerticalPageScrubber(
+            listState = slidesListState,
+            totalPages = loaded.slides.size,
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
 
         // Optional pinch-to-zoom full-page slide inspection overlay
         val activeZoomIdx = zoomedSlideIndex

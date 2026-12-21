@@ -28,26 +28,36 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +66,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,19 +79,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.ArchiveListingResult
 import com.example.data.FileRepository
+import com.example.model.ExtractMode
 import com.example.model.FileFormatting
 import com.example.model.FileNode
-import com.example.model.ZipEntryInfo
 import com.example.ui.theme.FolioAccentBlue
 import com.example.ui.theme.FolioAccentBlueSoft
 import com.example.ui.theme.FolioMonoFamily
 import com.example.ui.theme.LocalFolioColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -90,24 +104,34 @@ private val MediaViolet = Color(0xFF5D50D6)
 private val MediaVioletSoft = Color(0xFFF1EFFE)
 
 /**
- * Built-in ZIP archive inspector + 1-tap extraction right inside FilePreviewOverlay.
+ * Multi-format archive inspector (ZIP/7Z/TAR/TGZ/GZ/RAR/APK/JAR) with Windows GBK support,
+ * password prompt for encrypted archives, extract mode popover, and 1-tap single-entry inline preview.
  */
 @Composable
 fun ZipArchivePreview(
     file: FileNode,
     repository: FileRepository,
-    onExtractZip: (FileNode) -> Unit
+    onExtractArchive: (FileNode, ExtractMode, String?) -> Unit,
+    onPreviewInnerFile: (FileNode) -> Unit = {}
 ) {
     val folioColors = LocalFolioColors.current
     val haptics = LocalHapticFeedback.current
-    var entries by remember(file.id) { mutableStateOf<List<ZipEntryInfo>?>(null) }
-    var isExtracting by remember(file.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(file.id) {
-        entries = repository.listZipEntries(file)
+    var listing by remember(file.id) { mutableStateOf<ArchiveListingResult?>(null) }
+    var activePassword by remember(file.id) { mutableStateOf<String?>(null) }
+    var showPasswordDialog by remember(file.id) { mutableStateOf(false) }
+    var extractMenuExpanded by remember(file.id) { mutableStateOf(false) }
+    var pendingExtractMode by remember(file.id) { mutableStateOf<ExtractMode?>(null) }
+    var openingEntryName by remember(file.id) { mutableStateOf<String?>(null) }
+    var entryError by remember(file.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(file.id, activePassword) {
+        listing = null
+        listing = repository.listArchiveEntries(file, activePassword)
     }
 
-    val loaded = entries
+    val loaded = listing
     if (loaded == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
@@ -115,9 +139,10 @@ fun ZipArchivePreview(
         return
     }
 
-    val fileCount = remember(loaded) { loaded.count { !it.isDirectory } }
-    val dirCount = remember(loaded) { loaded.count { it.isDirectory } }
-    val totalUnpacked = remember(loaded) { loaded.sumOf { it.sizeBytes } }
+    val entries = loaded.entries
+    val fileCount = remember(entries) { entries.count { !it.isDirectory } }
+    val dirCount = remember(entries) { entries.count { it.isDirectory } }
+    val totalUnpacked = remember(entries) { entries.sumOf { it.sizeBytes } }
 
     Column(
         modifier = Modifier
@@ -126,7 +151,7 @@ fun ZipArchivePreview(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Editorial summary card with 1-tap extract CTA
+        // Editorial summary card with Extract Mode popover
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -147,7 +172,7 @@ fun ZipArchivePreview(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.FolderZip,
+                        imageVector = if (loaded.isEncrypted) Icons.Rounded.Lock else Icons.Rounded.FolderZip,
                         contentDescription = null,
                         tint = ArchiveAmber,
                         modifier = Modifier.size(22.dp)
@@ -156,15 +181,16 @@ fun ZipArchivePreview(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "压缩包直览 · 共 ${loaded.size} 项",
+                        text = "${loaded.formatLabel} 压缩包 · 共 ${entries.size} 项",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = buildString {
-                            if (dirCount > 0) append("$dirCount 个目录 · ")
-                            append("$fileCount 个文件")
-                            if (totalUnpacked > 0L) append(" · 解压约 ${FileFormatting.formatSize(totalUnpacked)}")
+                            if (loaded.isEncrypted) append("已加密 · ")
+                            if (dirCount > 0) append("$dirCount 目录 · ")
+                            append("$fileCount 文件")
+                            if (totalUnpacked > 0L) append(" · 约 ${FileFormatting.formatSize(totalUnpacked)}")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = folioColors.inkMuted,
@@ -173,38 +199,99 @@ fun ZipArchivePreview(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        if (!isExtracting) {
+                Box {
+                    Button(
+                        onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            isExtracting = true
-                            onExtractZip(file)
-                        }
-                    },
-                    enabled = !isExtracting,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("zip_extract_button")
-                ) {
-                    if (isExtracting) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    } else {
+                            extractMenuExpanded = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("zip_extract_button")
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Unarchive,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "解压",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (isExtracting) "解压中" else "解压到此处",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
+                    FolioDropdownMenu(
+                        expanded = extractMenuExpanded,
+                        onDismissRequest = { extractMenuExpanded = false },
+                        alignment = Alignment.TopEnd,
+                        headerLabel = "选择解压方式"
+                    ) {
+                        FolioDropdownItem(
+                            label = "解压到同名文件夹",
+                            subtitle = "保持当前目录整洁（推荐）",
+                            leadingIcon = Icons.Rounded.CreateNewFolder,
+                            onClick = {
+                                extractMenuExpanded = false
+                                if (loaded.isEncrypted && activePassword.isNullOrEmpty()) {
+                                    pendingExtractMode = ExtractMode.SUBFOLDER
+                                    showPasswordDialog = true
+                                } else {
+                                    onExtractArchive(file, ExtractMode.SUBFOLDER, activePassword)
+                                }
+                            }
+                        )
+                        FolioDropdownItem(
+                            label = "解压到当前目录",
+                            subtitle = "直接释放到压缩包所在目录",
+                            leadingIcon = Icons.Rounded.FolderOpen,
+                            onClick = {
+                                extractMenuExpanded = false
+                                if (loaded.isEncrypted && activePassword.isNullOrEmpty()) {
+                                    pendingExtractMode = ExtractMode.CURRENT_DIR
+                                    showPasswordDialog = true
+                                } else {
+                                    onExtractArchive(file, ExtractMode.CURRENT_DIR, activePassword)
+                                }
+                            }
+                        )
+                        FolioDropdownItem(
+                            label = "解压到指定位置…",
+                            subtitle = "自由选择目标目录",
+                            leadingIcon = Icons.Rounded.DriveFileMove,
+                            onClick = {
+                                extractMenuExpanded = false
+                                if (loaded.isEncrypted && activePassword.isNullOrEmpty()) {
+                                    pendingExtractMode = ExtractMode.PICK_DESTINATION
+                                    showPasswordDialog = true
+                                } else {
+                                    onExtractArchive(file, ExtractMode.PICK_DESTINATION, activePassword)
+                                }
+                            }
+                        )
+                    }
                 }
+            }
+        }
+
+        if (entryError != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFFF1F2),
+                border = BorderStroke(0.75.dp, Color(0xFFFECDD3))
+            ) {
+                Text(
+                    text = entryError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFBE123C),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
         }
 
@@ -217,10 +304,37 @@ fun ZipArchivePreview(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, folioColors.hairline)
         ) {
-            if (loaded.isEmpty()) {
+            if (loaded.errorMessage != null && entries.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = if (loaded.requiresPasswordToList) Icons.Rounded.Lock else Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = ArchiveAmber,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = loaded.errorMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (loaded.requiresPasswordToList) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(onClick = { showPasswordDialog = true }) {
+                            Text("输入解压密码")
+                        }
+                    }
+                }
+            } else if (entries.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "压缩包为空或受加密保护",
+                        text = "压缩包为空",
                         style = MaterialTheme.typography.bodyMedium,
                         color = folioColors.inkMuted
                     )
@@ -232,24 +346,54 @@ fun ZipArchivePreview(
                         .testTag("zip_entries_list"),
                     contentPadding = PaddingValues(vertical = 6.dp)
                 ) {
-                    items(loaded, key = { "${it.isDirectory}:${it.name}" }) { entry ->
+                    item(key = "hint_bar") {
+                        Text(
+                            text = "点按任意文件可免全量解压直接预览",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = folioColors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                    items(entries, key = { "${it.isDirectory}:${it.name}" }) { entry ->
                         val depth = entry.name.count { it == '/' }.coerceAtMost(5)
                         val shortName = entry.name.substringAfterLast('/')
+                        val isOpening = openingEntryName == entry.name
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable(enabled = !entry.isDirectory && openingEntryName == null) {
+                                    entryError = null
+                                    if (entry.isEncrypted && activePassword.isNullOrEmpty()) {
+                                        showPasswordDialog = true
+                                    } else {
+                                        openingEntryName = entry.name
+                                        scope.launch {
+                                            val res = repository.extractSingleArchiveEntryToNode(file, entry.name, activePassword)
+                                            openingEntryName = null
+                                            if (res.isSuccess) {
+                                                res.getOrNull()?.let { onPreviewInnerFile(it) }
+                                            } else {
+                                                entryError = res.exceptionOrNull()?.message ?: "无法预览该条目"
+                                            }
+                                        }
+                                    }
+                                }
                                 .padding(
                                     start = (14 + depth * 14).dp,
                                     end = 14.dp,
-                                    top = 8.dp,
-                                    bottom = 8.dp
+                                    top = 9.dp,
+                                    bottom = 9.dp
                                 ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                                imageVector = when {
+                                    entry.isDirectory -> Icons.Rounded.Folder
+                                    entry.isEncrypted -> Icons.Rounded.Lock
+                                    else -> Icons.Rounded.InsertDriveFile
+                                },
                                 contentDescription = null,
-                                tint = if (entry.isDirectory) ArchiveAmber else folioColors.inkMuted,
+                                tint = if (entry.isDirectory || entry.isEncrypted) ArchiveAmber else folioColors.inkMuted,
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -274,12 +418,23 @@ fun ZipArchivePreview(
                                     )
                                 }
                             }
-                            if (!entry.isDirectory && entry.sizeBytes > 0L) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = FileFormatting.formatSize(entry.sizeBytes),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FolioMonoFamily),
-                                    color = folioColors.inkMuted
+                            if (isOpening) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            } else if (!entry.isDirectory) {
+                                if (entry.sizeBytes > 0L) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = FileFormatting.formatSize(entry.sizeBytes),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FolioMonoFamily),
+                                        color = folioColors.inkMuted
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Visibility,
+                                    contentDescription = "快速预览",
+                                    tint = folioColors.inkMuted.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -292,6 +447,51 @@ fun ZipArchivePreview(
                 }
             }
         }
+    }
+
+    if (showPasswordDialog) {
+        var pwdText by remember { mutableStateOf(activePassword.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = {
+                showPasswordDialog = false
+                pendingExtractMode = null
+            },
+            title = { Text("输入压缩包密码") },
+            text = {
+                OutlinedTextField(
+                    value = pwdText,
+                    onValueChange = { pwdText = it },
+                    singleLine = true,
+                    label = { Text("解压密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        activePassword = pwdText
+                        showPasswordDialog = false
+                        val mode = pendingExtractMode
+                        pendingExtractMode = null
+                        if (mode != null) {
+                            onExtractArchive(file, mode, pwdText)
+                        }
+                    },
+                    enabled = pwdText.isNotEmpty()
+                ) {
+                    Text("确认")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showPasswordDialog = false
+                    pendingExtractMode = null
+                }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 

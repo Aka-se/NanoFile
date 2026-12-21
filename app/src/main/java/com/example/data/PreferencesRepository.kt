@@ -24,6 +24,7 @@ class PreferencesRepository(private val context: Context) {
         val LAYOUT_MODE = stringPreferencesKey("layout_mode")
         val LAST_LOCATION_ID = stringPreferencesKey("last_location_id")
         val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
+        val NODE_COLOR_TAGS = stringSetPreferencesKey("node_color_tags")
     }
 
     val mountedFolders: Flow<List<MountedFolder>> = context.folioDataStore.data.map { prefs ->
@@ -65,6 +66,17 @@ class PreferencesRepository(private val context: Context) {
 
     val showHiddenFiles: Flow<Boolean> = context.folioDataStore.data.map { prefs ->
         prefs[Keys.SHOW_HIDDEN_FILES] ?: false
+    }
+
+    val nodeColorTags: Flow<Map<String, String>> = context.folioDataStore.data.map { prefs ->
+        buildMap {
+            prefs[Keys.NODE_COLOR_TAGS].orEmpty().forEach { raw ->
+                val sep = raw.lastIndexOf('|')
+                if (sep > 0 && sep < raw.lastIndex) {
+                    put(raw.substring(0, sep), raw.substring(sep + 1))
+                }
+            }
+        }
     }
 
     suspend fun addMountedFolder(uriString: String, displayName: String) {
@@ -131,6 +143,18 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setShowHiddenFiles(show: Boolean) {
         context.folioDataStore.edit { prefs ->
             prefs[Keys.SHOW_HIDDEN_FILES] = show
+        }
+    }
+
+    suspend fun setNodeColorTag(nodeId: String, tagName: String?) {
+        context.folioDataStore.edit { prefs ->
+            val current = prefs[Keys.NODE_COLOR_TAGS].orEmpty()
+                .filterNot { it.startsWith("$nodeId|") }
+                .toMutableSet()
+            if (!tagName.isNullOrBlank()) {
+                current.add("$nodeId|$tagName")
+            }
+            prefs[Keys.NODE_COLOR_TAGS] = current
         }
     }
 }

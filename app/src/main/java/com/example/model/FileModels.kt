@@ -41,7 +41,56 @@ data class ZipEntryInfo(
     val name: String,
     val isDirectory: Boolean,
     val sizeBytes: Long,
-    val compressedBytes: Long
+    val compressedBytes: Long,
+    val isEncrypted: Boolean = false
+)
+
+enum class ExtractMode(val label: String) {
+    SUBFOLDER("解压到同名文件夹"),
+    CURRENT_DIR("解压到当前目录"),
+    PICK_DESTINATION("解压到指定位置…")
+}
+
+enum class FolioColorTag(val label: String, val colorArgb: Long) {
+    RED("红色", 0xFFE5484D),
+    ORANGE("橙色", 0xFFF76B15),
+    YELLOW("黄色", 0xFFE5A910),
+    GREEN("绿色", 0xFF30A46C),
+    BLUE("蓝色", 0xFF007AFF),
+    PURPLE("紫色", 0xFF8E4EC6)
+}
+
+data class TrashItem(
+    val id: String,
+    val originalPath: String,
+    val originalName: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val deletedAtMs: Long,
+    val trashedPath: String
+)
+
+data class StorageUsageSummary(
+    val totalBytes: Long,
+    val usedBytes: Long,
+    val freeBytes: Long
+) {
+    val usedFraction: Float
+        get() = if (totalBytes <= 0L) 0f else (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+}
+
+data class DuplicateGroup(
+    val hashKey: String,
+    val sizeBytes: Long,
+    val files: List<FileNode>
+)
+
+data class StorageAnalysisResult(
+    val largeFiles: List<FileNode> = emptyList(),
+    val duplicateGroups: List<DuplicateGroup> = emptyList(),
+    val apkFiles: List<FileNode> = emptyList(),
+    val recentDownloads: List<FileNode> = emptyList(),
+    val scannedFilesCount: Int = 0
 )
 
 enum class SortOption(val label: String, val shortLabel: String) {
@@ -208,7 +257,17 @@ object FileFormatting {
             mimeType.startsWith("video/") || mimeType.startsWith("audio/") ||
                 ext in setOf("mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "m4a", "wav", "flac", "ogg", "aac") ->
                 FileCategory.MEDIA
-            ext in setOf("zip", "jar", "apk") || mimeType == "application/zip" ->
+            ext in setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "jar", "apk") ||
+                mimeType in setOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/x-7z-compressed",
+                    "application/vnd.rar",
+                    "application/x-rar-compressed",
+                    "application/x-tar",
+                    "application/gzip",
+                    "application/x-gzip"
+                ) ->
                 FileCategory.ARCHIVE
             mimeType.startsWith("text/") || ext in setOf(
                 "txt", "md", "markdown", "json", "xml", "log", "yaml", "yml",
@@ -295,6 +354,13 @@ object FileFormatting {
             "ogg" -> "audio/ogg"
             "aac" -> "audio/aac"
             "zip" -> "application/zip"
+            "rar" -> "application/vnd.rar"
+            "7z" -> "application/x-7z-compressed"
+            "tar" -> "application/x-tar"
+            "gz", "tgz" -> "application/gzip"
+            "bz2" -> "application/x-bzip2"
+            "xz" -> "application/x-xz"
+            "apk" -> "application/vnd.android.package-archive"
             else -> "application/octet-stream"
         }
     }

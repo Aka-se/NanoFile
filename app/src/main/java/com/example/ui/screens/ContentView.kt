@@ -85,8 +85,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import com.example.model.FileCategory
 import com.example.model.FileNode
+import com.example.model.FolioColorTag
 import com.example.model.LayoutMode
 import com.example.model.NavDirection
 import com.example.model.QuickFilter
@@ -122,6 +124,8 @@ fun ContentView(
     sortOption: SortOption,
     categoryFilter: FileCategory,
     quickFilter: QuickFilter,
+    colorTagFilter: FolioColorTag? = null,
+    nodeColorTags: Map<String, FolioColorTag> = emptyMap(),
     showHiddenFiles: Boolean,
     searchActive: Boolean,
     searchQuery: String,
@@ -134,6 +138,7 @@ fun ContentView(
     onScopeChange: (SearchScope) -> Unit,
     onCategoryChange: (FileCategory) -> Unit,
     onQuickFilterChange: (QuickFilter) -> Unit,
+    onColorTagFilterChange: (FolioColorTag?) -> Unit = {},
     onToggleShowHidden: () -> Unit,
     onSortChange: (SortOption) -> Unit,
     onToggleLayout: () -> Unit,
@@ -506,6 +511,51 @@ fun ContentView(
                                 }
                             }
                         }
+
+                        // Compact Finder Color-Tag filter pills (auto-shown whenever user has tagged items!)
+                        val activeColors = nodeColorTags.values.toSet()
+                        if (activeColors.isNotEmpty() || colorTagFilter != null) {
+                            items(
+                                FolioColorTag.entries.filter { it in activeColors || it == colorTagFilter },
+                                key = { "color_${it.name}" }
+                            ) { tag ->
+                                val selected = tag == colorTagFilter
+                                Surface(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .clickable { onColorTagFilterChange(if (selected) null else tag) }
+                                        .testTag("color_filter_${tag.name}"),
+                                    shape = RoundedCornerShape(15.dp),
+                                    color = if (selected) Color(tag.colorArgb).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        if (selected) 1.dp else 0.8.dp,
+                                        if (selected) Color(tag.colorArgb) else folioColors.hairline
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(tag.colorArgb))
+                                        )
+                                        Text(
+                                            text = tag.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) Color(tag.colorArgb) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Compact Sort & Smart Filter + Layout mode switcher row
@@ -758,6 +808,7 @@ fun ContentView(
                                 FrostedFolderCard(
                                     folder = folder,
                                     isPinned = folder.id in pinnedIds,
+                                    colorTag = nodeColorTags[folder.id],
                                     onClick = { onFolderClick(folder) },
                                     onLongClick = { onFolderLongClick(folder) },
                                     modifier = Modifier.weight(1f)
@@ -829,6 +880,7 @@ fun ContentView(
                                     isSelected = file.id in selectedNodeIds,
                                     isMultiSelecting = isMultiSelecting,
                                     showPathBadge = isSearchingOrCrossFolder,
+                                    colorTag = nodeColorTags[file.id],
                                     onClick = { onFileClick(file) },
                                     onLongClick = { onFileLongClick(file) },
                                     onMoreClick = { onFileMoreClick(file) },
@@ -851,6 +903,7 @@ fun ContentView(
                             isSelected = file.id in selectedNodeIds,
                             isMultiSelecting = isMultiSelecting,
                             showPathBadge = isSearchingOrCrossFolder,
+                            colorTag = nodeColorTags[file.id],
                             onClick = { onFileClick(file) },
                             onLongClick = { onFileLongClick(file) },
                             onMoreClick = { onFileMoreClick(file) },
@@ -888,8 +941,12 @@ fun ContentView(
                                 modifier = Modifier.size(26.dp)
                             )
                         }
+                        val hasAnyFilter = searchQuery.isNotBlank() ||
+                            categoryFilter != FileCategory.ALL ||
+                            quickFilter != QuickFilter.NONE ||
+                            colorTagFilter != null
                         Text(
-                            text = if (searchQuery.isNotBlank() || categoryFilter != FileCategory.ALL || quickFilter != QuickFilter.NONE) {
+                            text = if (hasAnyFilter) {
                                 "当前筛选范围内没有匹配项"
                             } else {
                                 "这个文件夹还是空的"
@@ -898,15 +955,15 @@ fun ContentView(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (searchQuery.isNotBlank() || categoryFilter != FileCategory.ALL || quickFilter != QuickFilter.NONE) {
-                                "试试切换上方的范围或清除「近7天 / 大文件」筛选"
+                            text = if (hasAnyFilter) {
+                                "试试切换上方的范围或清除筛选条件"
                             } else {
                                 "可以新建子目录、创建文档，或从手机相册与本机导入资料"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = folioColors.inkMuted
                         )
-                        if (searchQuery.isBlank() && categoryFilter == FileCategory.ALL && quickFilter == QuickFilter.NONE) {
+                        if (!hasAnyFilter) {
                             Spacer(modifier = Modifier.height(4.dp))
                             OutlinedButton(onClick = onOpenCreateSheet) {
                                 Text("新建或导入文件")

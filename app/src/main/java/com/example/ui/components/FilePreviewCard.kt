@@ -22,11 +22,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Architecture
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,8 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +93,7 @@ fun FileVisualGridCard(
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
 
     Surface(
         modifier = modifier
@@ -94,7 +102,10 @@ fun FileVisualGridCard(
             .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
             ),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -245,6 +256,7 @@ fun FileVisualListRow(
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
 
     Surface(
         modifier = modifier
@@ -253,7 +265,10 @@ fun FileVisualListRow(
             .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
             ),
         shape = RoundedCornerShape(14.dp),
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
@@ -269,10 +284,10 @@ fun FileVisualListRow(
                 .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Real content thumbnail square
+            // Real content thumbnail square (now renders live mini-previews for TXT, PPT, DOC, XLSX, DWG, PDF, Images!)
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(58.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(folioColors.surfaceSubtle)
                     .border(0.75.dp, folioColors.hairline, RoundedCornerShape(10.dp))
@@ -294,7 +309,7 @@ fun FileVisualListRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -320,6 +335,25 @@ fun FileVisualListRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                // Live compact inline preview excerpt so TXT, MD, PPT, DOC, XLSX/CSV, and DWG remain glanceable in narrow list mode!
+                val compactExcerpt = remember(file.id, file.textPreviewSnippet, file.tablePreviewRows) {
+                    buildCompactInlineExcerpt(file)
+                }
+                if (!compactExcerpt.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = compactExcerpt,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 if (showPathBadge && file.relativePath.isNotBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -442,31 +476,34 @@ fun FileThumbnailContent(
         }
         FileCategory.TABLE -> {
             val rows = file.tablePreviewRows.orEmpty()
-            if (rows.isNotEmpty() && !compact) {
+            if (rows.isNotEmpty()) {
                 Column(
                     modifier = modifier
                         .background(Color.White)
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .padding(if (compact) 4.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)
                 ) {
-                    rows.take(4).forEachIndexed { rowIndex, row ->
+                    rows.take(if (compact) 3 else 4).forEachIndexed { rowIndex, row ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(if (compact) 2.dp else 4.dp))
                                 .background(
                                     if (rowIndex == 0) FolioTableSoft
                                     else if (rowIndex % 2 == 1) Color(0xFFFAFBFD)
                                     else Color.White
                                 )
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(
+                                    horizontal = if (compact) 3.dp else 5.dp,
+                                    vertical = if (compact) 1.5.dp else 3.dp
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)
                         ) {
-                            row.take(3).forEach { cell ->
+                            row.take(if (compact) 2 else 3).forEach { cell ->
                                 Text(
                                     text = cell,
-                                    fontSize = 8.5.sp,
-                                    lineHeight = 11.sp,
+                                    fontSize = if (compact) 6.5.sp else 8.5.sp,
+                                    lineHeight = if (compact) 8.sp else 11.sp,
                                     fontWeight = if (rowIndex == 0) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (rowIndex == 0) FolioTableTint else Color(0xFF343B48),
                                     maxLines = 1,
@@ -491,26 +528,176 @@ fun FileThumbnailContent(
                 }
             }
         }
+        FileCategory.OFFICE -> {
+            val isPpt = FileFormatting.isPresentationFile(file.name, file.mimeType)
+            val accentTint = if (isPpt) Color(0xFFD04A2B) else Color(0xFF2358B8)
+            val accentSoft = if (isPpt) Color(0xFFFFF0EC) else Color(0xFFEDF3FF)
+            var officeBitmap by remember(file.id, compact) { mutableStateOf<Bitmap?>(null) }
+
+            LaunchedEffect(file.id, compact) {
+                officeBitmap = ThumbnailCache.loadOfficeThumbnailBitmap(
+                    context = context,
+                    localPath = file.localPath,
+                    contentUri = file.contentUri,
+                    targetWidthPx = if (compact) 160 else 360
+                )
+            }
+
+            if (officeBitmap != null) {
+                Box(
+                    modifier = modifier
+                        .background(accentSoft)
+                        .padding(if (compact) 2.dp else 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = officeBitmap!!.asImageBitmap(),
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(if (compact) 5.dp else 7.dp))
+                    )
+                }
+            } else {
+                val snippet = file.textPreviewSnippet
+                val lines = remember(snippet) {
+                    snippet?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(if (compact) 3 else 4).orEmpty()
+                }
+                if (lines.isNotEmpty()) {
+                    Box(
+                        modifier = modifier
+                            .background(accentSoft)
+                            .padding(if (compact) 4.dp else 8.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            shape = RoundedCornerShape(if (compact) 5.dp else 8.dp),
+                            color = Color.White,
+                            border = BorderStroke(0.5.dp, accentTint.copy(alpha = 0.22f))
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(if (compact) 3.dp else 5.dp)
+                                        .background(accentTint.copy(alpha = 0.85f))
+                                )
+                                Column(
+                                    modifier = Modifier.padding(if (compact) 4.dp else 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (compact) 1.5.dp else 3.dp)
+                                ) {
+                                    lines.forEachIndexed { idx, line ->
+                                        Text(
+                                            text = line,
+                                            fontSize = if (compact) (if (idx == 0) 6.5.sp else 5.5.sp) else (if (idx == 0) 9.5.sp else 8.sp),
+                                            lineHeight = if (compact) 7.5.sp else 11.5.sp,
+                                            fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (idx == 0) Color(0xFF14171F) else Color(0xFF47505E),
+                                            maxLines = if (idx == 0) 1 else 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = modifier.background(accentSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPpt) Icons.Rounded.Slideshow else Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = accentTint,
+                            modifier = Modifier.size(if (compact) 22.dp else 32.dp)
+                        )
+                    }
+                }
+            }
+        }
+        FileCategory.CAD -> {
+            val isDwg = FileFormatting.isDwgFile(file.name)
+            var dwgBitmap by remember(file.id, compact) { mutableStateOf<Bitmap?>(null) }
+
+            LaunchedEffect(file.id, compact) {
+                if (isDwg) {
+                    dwgBitmap = ThumbnailCache.loadDwgThumbnailBitmap(
+                        context = context,
+                        localPath = file.localPath,
+                        contentUri = file.contentUri,
+                        targetWidthPx = if (compact) 160 else 380
+                    )
+                }
+            }
+
+            if (dwgBitmap != null) {
+                Box(
+                    modifier = modifier
+                        .background(Color(0xFF131922))
+                        .padding(if (compact) 2.dp else 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = dwgBitmap!!.asImageBitmap(),
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(if (compact) 4.dp else 6.dp))
+                    )
+                }
+            } else {
+                Box(
+                    modifier = modifier.background(Color(0xFFE9F7F6)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Architecture,
+                            contentDescription = null,
+                            tint = Color(0xFF0E7A78),
+                            modifier = Modifier.size(if (compact) 21.dp else 32.dp)
+                        )
+                        if (!compact && !file.textPreviewSnippet.isNullOrBlank()) {
+                            Text(
+                                text = file.textPreviewSnippet.substringBefore(" · "),
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF0E7A78),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         FileCategory.TEXT -> {
             val snippet = file.textPreviewSnippet
-            if (!snippet.isNullOrBlank() && !compact) {
-                val lines = remember(snippet) {
-                    snippet.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(5)
+            if (!snippet.isNullOrBlank()) {
+                val lines = remember(snippet, compact) {
+                    snippet.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(if (compact) 4 else 5)
                 }
                 Box(
                     modifier = modifier
                         .background(Color(0xFFF6F8FB))
-                        .padding(8.dp)
+                        .padding(if (compact) 4.dp else 8.dp)
                 ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(if (compact) 5.dp else 7.dp),
                         color = Color.White,
                         border = BorderStroke(0.5.dp, Color(0xFFE5E9F0))
                     ) {
                         Column(
-                            modifier = Modifier.padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            modifier = Modifier.padding(if (compact) 4.dp else 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 1.5.dp else 3.dp)
                         ) {
                             lines.forEach { rawLine ->
                                 val isHeading = rawLine.startsWith("#")
@@ -520,11 +707,11 @@ fun FileThumbnailContent(
                                     .replace("**", "")
                                 Text(
                                     text = cleanLine,
-                                    fontSize = if (isHeading) 9.5.sp else 8.5.sp,
-                                    lineHeight = if (isHeading) 12.sp else 11.5.sp,
+                                    fontSize = if (compact) (if (isHeading) 6.5.sp else 5.5.sp) else (if (isHeading) 9.5.sp else 8.5.sp),
+                                    lineHeight = if (compact) 7.5.sp else (if (isHeading) 12.sp else 11.5.sp),
                                     fontWeight = if (isHeading) FontWeight.Bold else FontWeight.Normal,
                                     color = if (isHeading) Color(0xFF14171F) else Color(0xFF47505E),
-                                    maxLines = if (isHeading) 1 else 2,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -545,6 +732,33 @@ fun FileThumbnailContent(
                 }
             }
         }
+        FileCategory.MEDIA -> {
+            val isVideo = FileFormatting.isVideoFile(file.name, file.mimeType)
+            Box(
+                modifier = modifier.background(Color(0xFFF1EFFE)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isVideo) Icons.Rounded.PlayCircleOutline else Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color(0xFF5D50D6),
+                    modifier = Modifier.size(if (compact) 23.dp else 34.dp)
+                )
+            }
+        }
+        FileCategory.ARCHIVE -> {
+            Box(
+                modifier = modifier.background(Color(0xFFFFF5E8)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderZip,
+                    contentDescription = null,
+                    tint = Color(0xFFB56E18),
+                    modifier = Modifier.size(if (compact) 22.dp else 32.dp)
+                )
+            }
+        }
         else -> {
             Box(
                 modifier = modifier.background(LocalFolioColors.current.surfaceSubtle),
@@ -561,13 +775,48 @@ fun FileThumbnailContent(
     }
 }
 
+private fun buildCompactInlineExcerpt(file: FileNode): String? {
+    return when (file.category) {
+        FileCategory.TEXT, FileCategory.OFFICE, FileCategory.CAD -> {
+            val raw = file.textPreviewSnippet?.trim() ?: return null
+            if (raw.isEmpty()) return null
+            raw.lines()
+                .map { line ->
+                    line.trim()
+                        .replace(Regex("^#{1,6}\\s*"), "")
+                        .replace("**", "")
+                }
+                .filter { it.isNotEmpty() }
+                .take(2)
+                .joinToString(" · ")
+                .take(90)
+        }
+        FileCategory.TABLE -> {
+            val rows = file.tablePreviewRows.orEmpty()
+            val firstRow = rows.firstOrNull { row -> row.any { it.isNotBlank() } } ?: return null
+            firstRow.filter { it.isNotBlank() }.take(4).joinToString(" · ").take(90)
+        }
+        else -> null
+    }
+}
+
 fun categoryBadgeStyle(file: FileNode): Triple<String, Color, Color> {
     val ext = file.extension.uppercase().ifBlank { file.category.label }
     return when (file.category) {
         FileCategory.IMAGE -> Triple(ext, FolioImageTint, FolioImageSoft)
         FileCategory.PDF -> Triple("PDF", FolioPdfTint, FolioPdfSoft)
+        FileCategory.OFFICE -> {
+            if (FileFormatting.isPresentationFile(file.name, file.mimeType)) {
+                Triple(ext, Color(0xFFD04A2B), Color(0xFFFFF0EC))
+            } else {
+                Triple(ext, Color(0xFF2358B8), Color(0xFFEDF3FF))
+            }
+        }
         FileCategory.TABLE -> Triple(ext, FolioTableTint, FolioTableSoft)
+        FileCategory.CAD -> Triple(ext, Color(0xFF0E7A78), Color(0xFFE9F7F6))
         FileCategory.TEXT -> Triple(ext, FolioTextTint, FolioTextSoft)
+        FileCategory.MEDIA -> Triple(ext, Color(0xFF5D50D6), Color(0xFFF1EFFE))
+        FileCategory.ARCHIVE -> Triple(ext, Color(0xFFB56E18), Color(0xFFFFF5E8))
         else -> Triple(ext, Color(0xFF5D6472), Color(0xFFF0F2F5))
     }
 }

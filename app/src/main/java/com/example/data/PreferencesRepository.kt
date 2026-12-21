@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -22,6 +23,7 @@ class PreferencesRepository(private val context: Context) {
         val SORT_OPTION = stringPreferencesKey("sort_option")
         val LAYOUT_MODE = stringPreferencesKey("layout_mode")
         val LAST_LOCATION_ID = stringPreferencesKey("last_location_id")
+        val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
     }
 
     val mountedFolders: Flow<List<MountedFolder>> = context.folioDataStore.data.map { prefs ->
@@ -59,6 +61,10 @@ class PreferencesRepository(private val context: Context) {
 
     val lastLocationId: Flow<String?> = context.folioDataStore.data.map { prefs ->
         prefs[Keys.LAST_LOCATION_ID]
+    }
+
+    val showHiddenFiles: Flow<Boolean> = context.folioDataStore.data.map { prefs ->
+        prefs[Keys.SHOW_HIDDEN_FILES] ?: false
     }
 
     suspend fun addMountedFolder(uriString: String, displayName: String) {
@@ -119,6 +125,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setLayoutMode(mode: LayoutMode) {
         context.folioDataStore.edit { prefs ->
             prefs[Keys.LAYOUT_MODE] = mode.name
+        }
+    }
+
+    suspend fun setShowHiddenFiles(show: Boolean) {
+        context.folioDataStore.edit { prefs ->
+            prefs[Keys.SHOW_HIDDEN_FILES] = show
         }
     }
 }

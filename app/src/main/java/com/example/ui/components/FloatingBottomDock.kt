@@ -45,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,6 +78,7 @@ fun FloatingBottomDock(
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
 
     Box(
         modifier = modifier
@@ -153,7 +156,10 @@ fun FloatingBottomDock(
 
                         // One-thumb search trigger (48.dp touch target via IconButton)
                         IconButton(
-                            onClick = onToggleSearch,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleSearch()
+                            },
                             modifier = Modifier.testTag("dock_search_button")
                         ) {
                             Box(
@@ -178,7 +184,10 @@ fun FloatingBottomDock(
 
                         // One-thumb Create / Import / Mount button (48.dp touch target)
                         IconButton(
-                            onClick = onOpenCreate,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenCreate()
+                            },
                             modifier = Modifier.testTag("dock_add_button")
                         ) {
                             Box(
@@ -213,6 +222,7 @@ private fun DockSegmentItem(
     tag: String
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
     var lastTapMs by remember { mutableLongStateOf(0L) }
     val bgColor by animateColorAsState(
         targetValue = if (selected) folioColors.dockActivePill else Color.Transparent,
@@ -231,6 +241,7 @@ private fun DockSegmentItem(
             .clip(RoundedCornerShape(22.dp))
             .background(bgColor)
             .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val now = System.currentTimeMillis()
                 if (selected && now - lastTapMs <= 360L) {
                     lastTapMs = 0L

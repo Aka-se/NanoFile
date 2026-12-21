@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,17 +21,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -44,6 +55,26 @@ import com.example.ui.theme.FolioAccentBlue
 import com.example.ui.theme.FolioAccentBlueSoft
 import com.example.ui.theme.FolioMonoFamily
 import com.example.ui.theme.LocalFolioColors
+import kotlinx.coroutines.delay
+
+data class MarkdownHeading(
+    val index: Int,
+    val level: Int,
+    val text: String
+)
+
+fun extractMarkdownHeadings(markdown: String): List<MarkdownHeading> {
+    val blocks = parseMarkdownBlocks(markdown)
+    val result = mutableListOf<MarkdownHeading>()
+    var idx = 0
+    for (b in blocks) {
+        if (b is MdBlock.Heading) {
+            result.add(MarkdownHeading(index = idx, level = b.level, text = b.text))
+            idx++
+        }
+    }
+    return result
+}
 
 private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -65,13 +96,16 @@ private sealed interface MdBlock {
 @Composable
 fun MarkdownDocumentView(
     markdown: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onHeadingPositioned: ((headingIndex: Int, yPx: Float) -> Unit)? = null
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val folioColors = LocalFolioColors.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val textColor = MaterialTheme.colorScheme.onSurface
     val codeBg = folioColors.surfaceSubtle
+    val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
 
     SelectionContainer(modifier = modifier) {
         Column(
@@ -85,9 +119,11 @@ fun MarkdownDocumentView(
                     color = folioColors.inkMuted
                 )
             } else {
+                var headingOrdinal = 0
                 blocks.forEach { block ->
                     when (block) {
                         is MdBlock.Heading -> {
+                            val currentHeadingIdx = headingOrdinal++
                             val topGap = when (block.level) {
                                 1 -> 6.dp
                                 2 -> 10.dp
@@ -96,6 +132,15 @@ fun MarkdownDocumentView(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (onHeadingPositioned != null) {
+                                            Modifier.onGloballyPositioned { coords ->
+                                                onHeadingPositioned(currentHeadingIdx, coords.positionInParent().y)
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .padding(top = topGap)
                             ) {
                                 Text(
@@ -264,6 +309,13 @@ fun MarkdownDocumentView(
                         }
 
                         is MdBlock.CodeBlock -> {
+                            var copied by remember(block.code) { mutableStateOf(false) }
+                            LaunchedEffect(copied) {
+                                if (copied) {
+                                    delay(1500)
+                                    copied = false
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFFF3F5F9),
@@ -271,13 +323,58 @@ fun MarkdownDocumentView(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
-                                    if (block.language.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            text = block.language.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                            color = folioColors.inkMuted,
-                                            modifier = Modifier.padding(bottom = 6.dp)
+                                            text = block.language.ifBlank { "CODE" }.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontFamily = FolioMonoFamily,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = folioColors.inkMuted
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (copied) FolioAccentBlueSoft else Color.White.copy(alpha = 0.88f),
+                                            border = BorderStroke(
+                                                0.6.dp,
+                                                if (copied) FolioAccentBlue.copy(alpha = 0.4f) else folioColors.hairline
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    clipboard.setText(AnnotatedString(block.code))
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    copied = true
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                    contentDescription = "复制代码",
+                                                    tint = if (copied) FolioAccentBlue else folioColors.inkMuted,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = if (copied) "已复制" else "复制",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = if (copied) FolioAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = block.code,

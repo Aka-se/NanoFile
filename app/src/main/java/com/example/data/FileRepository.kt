@@ -22,12 +22,15 @@ import com.example.model.MountedFolder
 import com.example.model.SearchScope
 import com.example.model.StorageShortcut
 import com.example.model.StorageSource
+import com.example.model.ZipEntryInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 class FileRepository(private val context: Context) {
 
@@ -127,8 +130,8 @@ class FileRepository(private val context: Context) {
     /**
      * Instant O(1) RAM cache lookup for zero-latency folder transitions (Back, breadcrumbs, revisiting).
      */
-    fun getCachedListingSync(folderId: String): List<FileNode>? {
-        return dirListingCache[folderId]?.second
+    fun getCachedListingSync(folderId: String, showHidden: Boolean = false): List<FileNode>? {
+        return dirListingCache["$folderId:$showHidden"]?.second
     }
 
     suspend fun getNodeById(
@@ -155,13 +158,15 @@ class FileRepository(private val context: Context) {
      */
     suspend fun listChildrenFast(
         folderId: String,
-        mountedFolders: List<MountedFolder>
+        mountedFolders: List<MountedFolder>,
+        showHidden: Boolean = false
     ): Pair<List<FileNode>, Boolean> = withContext(Dispatchers.IO) {
+        val cacheKey = "$folderId:$showHidden"
         if (isLocalId(folderId)) {
             val dir = File(pathFromLocalId(folderId))
             if (!dir.exists() || !dir.isDirectory) return@withContext emptyList<FileNode>() to false
             val mod = dir.lastModified()
-            dirListingCache[folderId]?.let { (cachedMod, cachedNodes) ->
+            dirListingCache[cacheKey]?.let { (cachedMod, cachedNodes) ->
                 if (cachedMod == mod && cachedNodes.isNotEmpty()) {
                     return@withContext cachedNodes to false
                 }
@@ -171,7 +176,7 @@ class FileRepository(private val context: Context) {
             val result = ArrayList<FileNode>(files.size)
             for (file in files) {
                 val name = file.name
-                if (name.startsWith(".")) continue
+                if (!showHidden && name.startsWith(".")) continue
                 val node = fileToNode(file, includeSummary = false, includeSnippets = false, useCacheOnly = true)
                 if ((node.isDirectory && node.folderSummary == null && name != "Android") ||
                     (!node.isDirectory && node.category == FileCategory.TEXT && node.textPreviewSnippet == null) ||
@@ -182,19 +187,19 @@ class FileRepository(private val context: Context) {
                 result.add(node)
             }
             if (!needsEnrichment) {
-                dirListingCache[folderId] = mod to result
+                dirListingCache[cacheKey] = mod to result
             }
             result to needsEnrichment
         } else if (isSafId(folderId)) {
-            dirListingCache[folderId]?.let { (_, cachedNodes) ->
+            dirListingCache[cacheKey]?.let { (_, cachedNodes) ->
                 if (cachedNodes.isNotEmpty()) return@withContext cachedNodes to false
             }
             val uri = uriFromSafId(folderId)
             val doc = resolveSafDocument(uri, mountedFolders) ?: return@withContext emptyList<FileNode>() to false
             if (!doc.isDirectory) return@withContext emptyList<FileNode>() to false
-            val children = doc.listFiles().filter { !(it.name ?: "").startsWith(".") }
+            val children = doc.listFiles().filter { showHidden || !(it.name ?: "").startsWith(".") }
             val result = children.map { child -> documentToNode(child, includeSummary = false) }
-            dirListingCache[folderId] = System.currentTimeMillis() to result
+            dirListingCache[cacheKey] = System.currentTimeMillis() to result
             result to (children.size <= 24)
         } else {
             emptyList<FileNode>() to false
@@ -208,9 +213,11 @@ class FileRepository(private val context: Context) {
     suspend fun enrichChildren(
         folderId: String,
         baseNodes: List<FileNode>,
-        mountedFolders: List<MountedFolder>
+        mountedFolders: List<MountedFolder>,
+        showHidden: Boolean = false
     ): List<FileNode> = withContext(Dispatchers.IO) {
         if (baseNodes.isEmpty()) return@withContext baseNodes
+        val cacheKey = "$folderId:$showHidden"
         if (isLocalId(folderId)) {
             var enrichedFolders = 0
             var enrichedFiles = 0
@@ -222,11 +229,19 @@ class FileRepository(private val context: Context) {
                         val file = File(path)
                         node.copy(folderSummary = getCachedLocalFolderSummary(file))
                     }
-                    !node.isDirectory && node.category == FileCategory.TEXT && node.textPreviewSnippet == null && enrichedFiles < 30 -> {
+                    !node.isDirectory && node.category == FileCategory.TEXT && node.textPreviewSnippet == null && enrichedFiles < 36 -> {
                         enrichedFiles++
                         node.copy(textPreviewSnippet = getCachedTextSnippet(File(path)))
                     }
-                    !node.isDirectory && node.category == FileCategory.TABLE && node.tablePreviewRows == null && enrichedFiles < 30 -> {
+                    !node.isDirectory && node.category == FileCategory.OFFICE && node.textPreviewSnippet == null && enrichedFiles < 36 -> {
+                        enrichedFiles++
+                        node.copy(textPreviewSnippet = getCachedOfficeSnippet(File(path)))
+                    }
+                    !node.isDirectory && node.category == FileCategory.CAD && node.textPreviewSnippet == null && enrichedFiles < 36 -> {
+                        enrichedFiles++
+                        node.copy(textPreviewSnippet = getCachedCadSnippet(File(path)))
+                    }
+                    !node.isDirectory && node.category == FileCategory.TABLE && node.tablePreviewRows == null && enrichedFiles < 36 -> {
                         enrichedFiles++
                         node.copy(tablePreviewRows = getCachedTablePreview(File(path)))
                     }
@@ -234,7 +249,7 @@ class FileRepository(private val context: Context) {
                 }
             }
             val dir = File(pathFromLocalId(folderId))
-            dirListingCache[folderId] = dir.lastModified() to updated
+            dirListingCache[cacheKey] = dir.lastModified() to updated
             updated
         } else if (isSafId(folderId)) {
             val updated = baseNodes.mapIndexed { idx, node ->
@@ -245,7 +260,7 @@ class FileRepository(private val context: Context) {
                     node
                 }
             }
-            dirListingCache[folderId] = System.currentTimeMillis() to updated
+            dirListingCache[cacheKey] = System.currentTimeMillis() to updated
             updated
         } else {
             baseNodes
@@ -409,7 +424,8 @@ class FileRepository(private val context: Context) {
         expandedIds: Set<String>,
         currentFolderId: String,
         pinnedIds: Set<String>,
-        mountedFolders: List<MountedFolder>
+        mountedFolders: List<MountedFolder>,
+        showHidden: Boolean = false
     ): List<DirectoryTreeEntry> = withContext(Dispatchers.IO) {
         val entries = mutableListOf<DirectoryTreeEntry>()
 
@@ -418,7 +434,7 @@ class FileRepository(private val context: Context) {
             val devRoot = deviceStorageRootFile
             val devId = localId(devRoot)
             val devExpanded = devId in expandedIds
-            val hasSub = devRoot.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
+            val hasSub = devRoot.listFiles()?.any { it.isDirectory && (showHidden || !it.name.startsWith(".")) } == true
             entries.add(
                 DirectoryTreeEntry(
                     node = fileToNode(devRoot, includeSummary = false),
@@ -438,7 +454,8 @@ class FileRepository(private val context: Context) {
                     currentFolderId = currentFolderId,
                     pinnedIds = pinnedIds,
                     out = entries,
-                    includeSummaries = false
+                    includeSummaries = false,
+                    showHidden = showHidden
                 )
             }
         }
@@ -447,7 +464,7 @@ class FileRepository(private val context: Context) {
         val rootFile = workspaceRootFile
         val rootNode = fileToNode(rootFile, includeSummary = false, includeSnippets = false, useCacheOnly = true)
         val rootId = rootNode.id
-        val rootHasSub = rootFile.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
+        val rootHasSub = rootFile.listFiles()?.any { it.isDirectory && (showHidden || !it.name.startsWith(".")) } == true
         val rootExpanded = true
 
         entries.add(
@@ -470,7 +487,8 @@ class FileRepository(private val context: Context) {
                 currentFolderId = currentFolderId,
                 pinnedIds = pinnedIds,
                 out = entries,
-                includeSummaries = false
+                includeSummaries = false,
+                showHidden = showHidden
             )
         }
 
@@ -494,7 +512,7 @@ class FileRepository(private val context: Context) {
             if (isExp) {
                 rootDoc.listFiles()
                     .asSequence()
-                    .filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
+                    .filter { it.isDirectory && (showHidden || !(it.name ?: "").startsWith(".")) }
                     .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
                     .take(40)
                     .forEach { child ->
@@ -524,11 +542,12 @@ class FileRepository(private val context: Context) {
         currentFolderId: String,
         pinnedIds: Set<String>,
         out: MutableList<DirectoryTreeEntry>,
-        includeSummaries: Boolean
+        includeSummaries: Boolean,
+        showHidden: Boolean
     ) {
         val children = dir.listFiles()
             ?.asSequence()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
+            ?.filter { it.isDirectory && (showHidden || !it.name.startsWith(".")) && it.name != "Android" }
             ?.sortedBy { it.name.lowercase(Locale.ROOT) }
             ?.take(120)
             ?.toList()
@@ -536,7 +555,7 @@ class FileRepository(private val context: Context) {
 
         for (child in children) {
             val childId = localId(child)
-            val hasGrand = child.listFiles()?.any { it.isDirectory && !it.name.startsWith(".") } == true
+            val hasGrand = child.listFiles()?.any { it.isDirectory && (showHidden || !it.name.startsWith(".")) } == true
             val isExp = childId in expandedIds
             out.add(
                 DirectoryTreeEntry(
@@ -557,7 +576,8 @@ class FileRepository(private val context: Context) {
                     currentFolderId = currentFolderId,
                     pinnedIds = pinnedIds,
                     out = out,
-                    includeSummaries = includeSummaries
+                    includeSummaries = includeSummaries,
+                    showHidden = showHidden
                 )
             }
         }
@@ -899,8 +919,42 @@ class FileRepository(private val context: Context) {
     }
 
     suspend fun readCsvRows(node: FileNode, maxRows: Int = 200): List<List<String>> = withContext(Dispatchers.IO) {
-        val text = readTextContent(node)
-        parseDelimitedRows(text, isTsv = node.extension == "tsv", maxRows = maxRows)
+        if (FileFormatting.isExcelFile(node.name, node.mimeType)) {
+            val sheets = OfficeAndCadParser.parseXlsx(context, node.localPath, node.contentUri, maxSheets = 1, maxRowsPerSheet = maxRows)
+            sheets.firstOrNull()?.rows ?: emptyList()
+        } else {
+            val text = readTextContent(node)
+            parseDelimitedRows(text, isTsv = node.extension == "tsv", maxRows = maxRows)
+        }
+    }
+
+    suspend fun readExcelSheets(node: FileNode): List<ExcelSheet> = withContext(Dispatchers.IO) {
+        if (FileFormatting.isExcelFile(node.name, node.mimeType)) {
+            OfficeAndCadParser.parseXlsx(context, node.localPath, node.contentUri)
+        } else {
+            val rows = readCsvRows(node)
+            if (rows.isEmpty()) emptyList() else listOf(ExcelSheet(node.name, rows))
+        }
+    }
+
+    suspend fun parsePresentation(node: FileNode): PptxDocument = withContext(Dispatchers.IO) {
+        OfficeAndCadParser.parsePptx(context, node.localPath, node.contentUri)
+    }
+
+    suspend fun parseWordDocument(node: FileNode): DocxDocument = withContext(Dispatchers.IO) {
+        OfficeAndCadParser.parseDocx(context, node.localPath, node.contentUri)
+    }
+
+    suspend fun inspectDwgFile(node: FileNode): DwgInspection = withContext(Dispatchers.IO) {
+        OfficeAndCadParser.inspectDwg(context, node.localPath, node.contentUri)
+    }
+
+    suspend fun parseDxfFile(node: FileNode): DxfDrawing? = withContext(Dispatchers.IO) {
+        OfficeAndCadParser.parseDxf(context, node.localPath, node.contentUri)
+    }
+
+    suspend fun loadEmbeddedOfficeImage(node: FileNode, entryPath: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        OfficeAndCadParser.loadZipEntryBitmap(context, node.localPath, node.contentUri, entryPath)
     }
 
     suspend fun loadFileDetailsMeta(node: FileNode): FileDetailsMeta = withContext(Dispatchers.IO) {
@@ -1035,16 +1089,30 @@ class FileRepository(private val context: Context) {
             useCacheOnly -> summaryCache["$absPath:$lastMod"]
             else -> null
         }
+        val fileLength = if (isDir) 0L else file.length()
         val snippet = when {
-            isDir || cat != FileCategory.TEXT -> null
-            includeSnippets -> getCachedTextSnippet(file)
-            useCacheOnly -> snippetCache["$absPath:$lastMod:180"]
+            isDir -> null
+            cat == FileCategory.TEXT -> when {
+                includeSnippets -> getCachedTextSnippet(file)
+                useCacheOnly -> snippetCache["$absPath:$lastMod:$fileLength:220"]
+                else -> null
+            }
+            cat == FileCategory.OFFICE -> when {
+                includeSnippets -> getCachedOfficeSnippet(file)
+                useCacheOnly -> snippetCache["office:$absPath:$lastMod:$fileLength"]
+                else -> null
+            }
+            cat == FileCategory.CAD -> when {
+                includeSnippets -> getCachedCadSnippet(file)
+                useCacheOnly -> snippetCache["cad:$absPath:$lastMod:$fileLength"]
+                else -> null
+            }
             else -> null
         }
         val tableRows = when {
             isDir || cat != FileCategory.TABLE -> null
             includeSnippets -> getCachedTablePreview(file)
-            useCacheOnly -> tablePreviewCache["$absPath:$lastMod"]
+            useCacheOnly -> tablePreviewCache["tbl:$absPath:$lastMod:$fileLength"]
             else -> null
         }
 
@@ -1327,11 +1395,37 @@ class FileRepository(private val context: Context) {
         return text
     }
 
+    private fun getCachedOfficeSnippet(file: File): String {
+        val key = "office:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        snippetCache[key]?.let { return it }
+        val text = OfficeAndCadParser.extractOfficeSnippet(file)
+        snippetCache[key] = text
+        return text
+    }
+
+    private fun getCachedCadSnippet(file: File): String {
+        val key = "cad:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        snippetCache[key]?.let { return it }
+        val text = OfficeAndCadParser.extractCadSnippet(file)
+        snippetCache[key] = text
+        return text
+    }
+
     private fun getCachedTablePreview(file: File): List<List<String>> {
         val key = "tbl:${file.absolutePath}:${file.lastModified()}:${file.length()}"
         tablePreviewCache[key]?.let { return it }
-        val snippet = getCachedTextSnippet(file, 450)
-        val rows = parseDelimitedRows(snippet, isTsv = file.extension.equals("tsv", true), maxRows = 4)
+        val rows = if (FileFormatting.isExcelFile(file.name)) {
+            OfficeAndCadParser.parseXlsx(
+                context = context,
+                localPath = file.absolutePath,
+                contentUri = null,
+                maxSheets = 1,
+                maxRowsPerSheet = 4
+            ).firstOrNull()?.rows ?: emptyList()
+        } else {
+            val snippet = getCachedTextSnippet(file, 450)
+            parseDelimitedRows(snippet, isTsv = file.extension.equals("tsv", true), maxRows = 4)
+        }
         tablePreviewCache[key] = rows
         return rows
     }
@@ -1421,6 +1515,142 @@ class FileRepository(private val context: Context) {
             index++
         }
         return candidate
+    }
+
+    /**
+     * Fast direct subfolders list for breadcrumb popover quick-jumping across branches.
+     */
+    suspend fun listSubfoldersOf(
+        folderId: String,
+        mountedFolders: List<MountedFolder>,
+        showHidden: Boolean = false
+    ): List<FileNode> = withContext(Dispatchers.IO) {
+        if (isLocalId(folderId)) {
+            val dir = File(pathFromLocalId(folderId))
+            dir.listFiles()
+                ?.asSequence()
+                ?.filter { it.isDirectory && (showHidden || !it.name.startsWith(".")) && it.name != "Android" }
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                ?.take(36)
+                ?.map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
+                ?.toList()
+                ?: emptyList()
+        } else if (isSafId(folderId)) {
+            val doc = resolveSafDocument(uriFromSafId(folderId), mountedFolders) ?: return@withContext emptyList()
+            doc.listFiles()
+                .asSequence()
+                .filter { it.isDirectory && (showHidden || !(it.name ?: "").startsWith(".")) }
+                .sortedBy { (it.name ?: "").lowercase(Locale.ROOT) }
+                .take(24)
+                .map { documentToNode(it, includeSummary = false) }
+                .toList()
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * Safely lists up to 300 entries inside a ZIP/APK/JAR archive without extracting it.
+     */
+    suspend fun listZipEntries(node: FileNode): List<ZipEntryInfo> = withContext(Dispatchers.IO) {
+        val entries = mutableListOf<ZipEntryInfo>()
+        try {
+            if (node.localPath != null) {
+                val file = File(node.localPath)
+                if (file.exists()) {
+                    ZipFile(file).use { zf ->
+                        val enum = zf.entries()
+                        while (enum.hasMoreElements() && entries.size < 300) {
+                            val e = enum.nextElement()
+                            if (e.name.startsWith("__MACOSX/")) continue
+                            entries.add(
+                                ZipEntryInfo(
+                                    name = e.name.trimEnd('/'),
+                                    isDirectory = e.isDirectory,
+                                    sizeBytes = e.size.coerceAtLeast(0L),
+                                    compressedBytes = e.compressedSize.coerceAtLeast(0L)
+                                )
+                            )
+                        }
+                    }
+                }
+            } else if (node.contentUri != null) {
+                context.contentResolver.openInputStream(node.contentUri)?.use { stream ->
+                    ZipInputStream(stream).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null && entries.size < 300) {
+                            if (!entry.name.startsWith("__MACOSX/")) {
+                                entries.add(
+                                    ZipEntryInfo(
+                                        name = entry.name.trimEnd('/'),
+                                        isDirectory = entry.isDirectory,
+                                        sizeBytes = entry.size.coerceAtLeast(0L),
+                                        compressedBytes = entry.compressedSize.coerceAtLeast(0L)
+                                    )
+                                )
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        entries.sortedWith(compareBy<ZipEntryInfo> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }
+
+    /**
+     * Extracts a ZIP archive into a clean sibling folder with strict Zip-Slip traversal protection.
+     */
+    suspend fun extractZipArchive(node: FileNode): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            val parentDir = when {
+                node.localPath != null -> File(node.localPath).parentFile ?: workspaceRootFile
+                else -> workspaceRootFile
+            }
+            val folderBaseName = node.name.substringBeforeLast('.').ifBlank { "解压文件夹" }
+            val destRoot = uniqueLocalFile(parentDir, folderBaseName, isDir = true)
+            if (!destRoot.mkdirs()) {
+                return@withContext Result.failure(IllegalStateException("无法创建解压目标目录"))
+            }
+            val destCanonical = destRoot.canonicalPath + File.separator
+
+            openNodeInputStream(node)?.use { raw ->
+                ZipInputStream(raw).use { zis ->
+                    val buffer = ByteArray(8192)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        if (!name.startsWith("__MACOSX/") && !name.contains("..")) {
+                            val outFile = File(destRoot, name)
+                            val outCanonical = outFile.canonicalPath
+                            if (outCanonical.startsWith(destCanonical)) {
+                                if (entry.isDirectory) {
+                                    outFile.mkdirs()
+                                } else {
+                                    outFile.parentFile?.mkdirs()
+                                    outFile.outputStream().use { out ->
+                                        var len = zis.read(buffer)
+                                        while (len > 0) {
+                                            out.write(buffer, 0, len)
+                                            len = zis.read(buffer)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            } ?: return@withContext Result.failure(IllegalStateException("无法读取压缩包"))
+
+            invalidateCaches()
+            Result.success(destRoot)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     private fun queryUriDisplayName(uri: Uri): String? {

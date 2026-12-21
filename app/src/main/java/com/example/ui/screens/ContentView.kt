@@ -16,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,11 +34,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.FolderOff
@@ -49,6 +52,8 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +72,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -75,10 +89,12 @@ import com.example.model.FileCategory
 import com.example.model.FileNode
 import com.example.model.LayoutMode
 import com.example.model.NavDirection
+import com.example.model.QuickFilter
 import com.example.model.SearchScope
 import com.example.model.SortOption
 import com.example.ui.components.FileVisualGridCard
 import com.example.ui.components.FileVisualListRow
+import com.example.ui.components.FolioDropdownDivider
 import com.example.ui.components.FolioDropdownItem
 import com.example.ui.components.FolioDropdownMenu
 import com.example.ui.components.FrostedFolderCard
@@ -105,6 +121,8 @@ fun ContentView(
     layoutMode: LayoutMode,
     sortOption: SortOption,
     categoryFilter: FileCategory,
+    quickFilter: QuickFilter,
+    showHiddenFiles: Boolean,
     searchActive: Boolean,
     searchQuery: String,
     searchScope: SearchScope,
@@ -115,6 +133,8 @@ fun ContentView(
     onToggleSearch: (Boolean) -> Unit,
     onScopeChange: (SearchScope) -> Unit,
     onCategoryChange: (FileCategory) -> Unit,
+    onQuickFilterChange: (QuickFilter) -> Unit,
+    onToggleShowHidden: () -> Unit,
     onSortChange: (SortOption) -> Unit,
     onToggleLayout: () -> Unit,
     onToggleFoldersExpanded: () -> Unit,
@@ -122,11 +142,14 @@ fun ContentView(
     onFolderLongClick: (FileNode) -> Unit,
     onFileClick: (FileNode) -> Unit,
     onFileLongClick: (FileNode) -> Unit,
+    onDragSelectFile: (String) -> Boolean,
     onFileMoreClick: (FileNode) -> Unit,
     onOpenCreateSheet: () -> Unit,
+    onScrolledChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
     val isMultiSelecting = selectedNodeIds.isNotEmpty()
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
@@ -182,6 +205,20 @@ fun ContentView(
                 folderSnapshots[targetFolderId] ?: (emptyList<FileNode>() to emptyList())
             }
             val listState = rememberLazyListState()
+            val containerRootPos = remember(targetFolderId) { mutableStateOf(Offset.Zero) }
+            val fileItemRootBounds = remember(targetFolderId) { mutableMapOf<String, Rect>() }
+
+            val isScrolled by remember(listState) {
+                derivedStateOf {
+                    listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+                }
+            }
+            LaunchedEffect(isScrolled, targetFolderId == currentFolderId) {
+                if (targetFolderId == currentFolderId) {
+                    onScrolledChanged(isScrolled)
+                }
+            }
+
             LaunchedEffect(scrollToTopSignal) {
                 if (scrollToTopSignal > 0 && targetFolderId == currentFolderId) {
                     listState.animateScrollToItem(0)
@@ -192,6 +229,32 @@ fun ContentView(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        containerRootPos.value = coords.positionInRoot()
+                    }
+                    .pointerInput(targetFolderId, renderedFiles) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { localOffset ->
+                                val rootPt = containerRootPos.value + localOffset
+                                val hitId = fileItemRootBounds.entries.firstOrNull { (_, rect) ->
+                                    rect.contains(rootPt)
+                                }?.key
+                                if (hitId != null) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onDragSelectFile(hitId)
+                                }
+                            },
+                            onDrag = { change, _ ->
+                                val rootPt = containerRootPos.value + change.position
+                                val hitId = fileItemRootBounds.entries.firstOrNull { (_, rect) ->
+                                    rect.contains(rootPt)
+                                }?.key
+                                if (hitId != null && onDragSelectFile(hitId)) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        )
+                    }
                     .testTag("content_view_list"),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 108.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -379,14 +442,26 @@ fun ContentView(
             // 2. Category Filter Chips + Sort Dropdown + Grid/List Toggle
             item(key = "filter_sort_bar") {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Compact category pills
-                    val categories = listOf(
-                        FileCategory.ALL,
-                        FileCategory.IMAGE,
-                        FileCategory.PDF,
-                        FileCategory.TEXT,
-                        FileCategory.TABLE
-                    )
+                    // Compact category pills (dynamically surface OFFICE/CAD/MEDIA/ARCHIVE when present)
+                    val categories = buildList {
+                        add(FileCategory.ALL)
+                        add(FileCategory.IMAGE)
+                        add(FileCategory.PDF)
+                        if ((countsByCategory[FileCategory.OFFICE] ?: 0) > 0 || categoryFilter == FileCategory.OFFICE) {
+                            add(FileCategory.OFFICE)
+                        }
+                        add(FileCategory.TEXT)
+                        add(FileCategory.TABLE)
+                        if ((countsByCategory[FileCategory.CAD] ?: 0) > 0 || categoryFilter == FileCategory.CAD) {
+                            add(FileCategory.CAD)
+                        }
+                        if ((countsByCategory[FileCategory.MEDIA] ?: 0) > 0 || categoryFilter == FileCategory.MEDIA) {
+                            add(FileCategory.MEDIA)
+                        }
+                        if ((countsByCategory[FileCategory.ARCHIVE] ?: 0) > 0 || categoryFilter == FileCategory.ARCHIVE) {
+                            add(FileCategory.ARCHIVE)
+                        }
+                    }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -433,14 +508,15 @@ fun ContentView(
                         }
                     }
 
-                    // Compact Sort indicator + Layout mode switcher row
+                    // Compact Sort & Smart Filter + Layout mode switcher row
+                    val hasSpecialOption = quickFilter != QuickFilter.NONE || showHiddenFiles
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 14.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Active scope & sort badge
+                        // Active sort & smart filter popover trigger
                         Box {
                             Surface(
                                 modifier = Modifier
@@ -449,8 +525,11 @@ fun ContentView(
                                     .clickable { sortMenuExpanded = true }
                                     .testTag("sort_dropdown_button"),
                                 shape = RoundedCornerShape(9.dp),
-                                color = folioColors.surfaceSubtle,
-                                border = BorderStroke(0.75.dp, folioColors.hairline)
+                                color = if (hasSpecialOption) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else folioColors.surfaceSubtle,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (hasSpecialOption) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else folioColors.hairline
+                                )
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -460,18 +539,26 @@ fun ContentView(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Sort,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (hasSpecialOption) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = sortOption.shortLabel,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = if (hasSpecialOption) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     )
+                                    if (hasSpecialOption) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
                                     Icon(
                                         imageVector = Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = null,
-                                        tint = folioColors.inkMuted,
+                                        tint = if (hasSpecialOption) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -481,8 +568,8 @@ fun ContentView(
                                 expanded = sortMenuExpanded,
                                 onDismissRequest = { sortMenuExpanded = false },
                                 alignment = Alignment.TopStart,
-                                headerLabel = "排序方式",
-                                minWidth = 204.dp
+                                headerLabel = "排序与智能筛选",
+                                minWidth = 216.dp
                             ) {
                                 SortOption.entries.forEach { opt ->
                                     val optIcon = when (opt) {
@@ -501,6 +588,83 @@ fun ContentView(
                                         }
                                     )
                                 }
+                                FolioDropdownDivider()
+                                FolioDropdownItem(
+                                    label = "近 7 天修改",
+                                    subtitle = "仅看最近一周更新的文件",
+                                    leadingIcon = Icons.Rounded.AutoAwesome,
+                                    selected = quickFilter == QuickFilter.RECENT_7D,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onQuickFilterChange(
+                                            if (quickFilter == QuickFilter.RECENT_7D) QuickFilter.NONE
+                                            else QuickFilter.RECENT_7D
+                                        )
+                                        sortMenuExpanded = false
+                                    }
+                                )
+                                FolioDropdownItem(
+                                    label = "大文件 (≥10 MB)",
+                                    subtitle = "快速定位占用空间的资料",
+                                    leadingIcon = Icons.Rounded.DataUsage,
+                                    selected = quickFilter == QuickFilter.LARGE_10MB,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onQuickFilterChange(
+                                            if (quickFilter == QuickFilter.LARGE_10MB) QuickFilter.NONE
+                                            else QuickFilter.LARGE_10MB
+                                        )
+                                        sortMenuExpanded = false
+                                    }
+                                )
+                                FolioDropdownDivider()
+                                FolioDropdownItem(
+                                    label = "显示隐藏文件",
+                                    subtitle = "包含 . 开头的系统或配置文件",
+                                    leadingIcon = if (showHiddenFiles) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                    selected = showHiddenFiles,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleShowHidden()
+                                        sortMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+
+                        // Glanceable removable quick-filter pill when active
+                        if (quickFilter != QuickFilter.NONE) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onQuickFilterChange(QuickFilter.NONE)
+                                    }
+                                    .testTag("active_quick_filter_pill"),
+                                shape = RoundedCornerShape(9.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = quickFilter.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "清除智能筛选",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -509,9 +673,9 @@ fun ContentView(
                         // Glanceable active scope indicator text
                         Text(
                             text = if (isSearchingOrCrossFolder) {
-                                "${searchScope.shortLabel} · ${renderedFiles.size} 份文件"
+                                "${searchScope.shortLabel} · ${renderedFiles.size} 份"
                             } else {
-                                "当前目录 · ${renderedFolders.size} 目录 ${renderedFiles.size} 文件"
+                                "${renderedFolders.size} 目录 · ${renderedFiles.size} 文件"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = folioColors.inkMuted,
@@ -643,9 +807,9 @@ fun ContentView(
                             )
                         }
                         Text(
-                            text = "点开可左右滑动连续预览",
+                            text = if (isMultiSelecting) "长按拖动可滑动连选" else "点开左右滑预览 · 长按拖动连选",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = folioColors.inkMuted
+                            color = if (isMultiSelecting) MaterialTheme.colorScheme.primary else folioColors.inkMuted
                         )
                     }
                 }
@@ -668,7 +832,11 @@ fun ContentView(
                                     onClick = { onFileClick(file) },
                                     onLongClick = { onFileLongClick(file) },
                                     onMoreClick = { onFileMoreClick(file) },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onGloballyPositioned { coords ->
+                                            fileItemRootBounds[file.id] = coords.boundsInRoot()
+                                        }
                                 )
                             }
                             repeat(gridColumns - rowItems.size) {
@@ -686,7 +854,11 @@ fun ContentView(
                             onClick = { onFileClick(file) },
                             onLongClick = { onFileLongClick(file) },
                             onMoreClick = { onFileMoreClick(file) },
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .onGloballyPositioned { coords ->
+                                    fileItemRootBounds[file.id] = coords.boundsInRoot()
+                                }
                         )
                     }
                 }
@@ -717,7 +889,7 @@ fun ContentView(
                             )
                         }
                         Text(
-                            text = if (searchQuery.isNotBlank() || categoryFilter != FileCategory.ALL) {
+                            text = if (searchQuery.isNotBlank() || categoryFilter != FileCategory.ALL || quickFilter != QuickFilter.NONE) {
                                 "当前筛选范围内没有匹配项"
                             } else {
                                 "这个文件夹还是空的"
@@ -726,15 +898,15 @@ fun ContentView(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (searchQuery.isNotBlank() || categoryFilter != FileCategory.ALL) {
-                                "试试切换上方的范围（如「当前项目」或「全部目录」）"
+                            text = if (searchQuery.isNotBlank() || categoryFilter != FileCategory.ALL || quickFilter != QuickFilter.NONE) {
+                                "试试切换上方的范围或清除「近7天 / 大文件」筛选"
                             } else {
                                 "可以新建子目录、创建文档，或从手机相册与本机导入资料"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = folioColors.inkMuted
                         )
-                        if (searchQuery.isBlank() && categoryFilter == FileCategory.ALL) {
+                        if (searchQuery.isBlank() && categoryFilter == FileCategory.ALL && quickFilter == QuickFilter.NONE) {
                             Spacer(modifier = Modifier.height(4.dp))
                             OutlinedButton(onClick = onOpenCreateSheet) {
                                 Text("新建或导入文件")

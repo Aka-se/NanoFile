@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
@@ -64,6 +65,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,9 +75,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,21 +87,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.ExcelSheet
 import com.example.data.FileRepository
 import com.example.data.ThumbnailCache
 import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.PickerConfig
+import com.example.ui.components.CadFilePreview
 import com.example.ui.components.FolioDropdownDivider
 import com.example.ui.components.FolioDropdownItem
 import com.example.ui.components.FolioDropdownMenu
 import com.example.ui.components.MarkdownDocumentView
+import com.example.ui.components.MediaFilePreview
+import com.example.ui.components.OfficeFilePreview
+import com.example.ui.components.ZipArchivePreview
+import com.example.ui.components.extractMarkdownHeadings
 import com.example.ui.theme.FolioDangerRed
 import com.example.ui.theme.FolioMonoFamily
 import com.example.ui.theme.FolioTableSoft
 import com.example.ui.theme.FolioTableTint
 import com.example.ui.theme.LocalFolioColors
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -121,6 +132,7 @@ fun FilePreviewOverlay(
     onCopy: (FileNode) -> Unit,
     onDelete: (FileNode) -> Unit,
     onSaveText: (FileNode, String) -> Unit,
+    onExtractZip: (FileNode) -> Unit,
     onPickAttachment: (FileNode) -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -263,7 +275,27 @@ fun FilePreviewOverlay(
                 when (node.category) {
                     FileCategory.IMAGE -> ImageFilePreview(file = node)
                     FileCategory.PDF -> PdfFilePreview(file = node)
+                    FileCategory.OFFICE -> OfficeFilePreview(
+                        file = node,
+                        repository = repository,
+                        onOpenExternal = { onOpenWithExternal(node) }
+                    )
+                    FileCategory.CAD -> CadFilePreview(
+                        file = node,
+                        repository = repository,
+                        onOpenExternal = { onOpenWithExternal(node) }
+                    )
                     FileCategory.TABLE -> TableFilePreview(file = node, repository = repository)
+                    FileCategory.ARCHIVE -> ZipArchivePreview(
+                        file = node,
+                        repository = repository,
+                        onExtractZip = onExtractZip
+                    )
+                    FileCategory.MEDIA -> MediaFilePreview(
+                        file = node,
+                        repository = repository,
+                        isActivePage = pagerState.currentPage == pageIdx
+                    )
                     FileCategory.TEXT -> TextFilePreview(
                         file = node,
                         repository = repository,
@@ -548,28 +580,35 @@ private fun TableFilePreview(
     repository: FileRepository
 ) {
     val folioColors = LocalFolioColors.current
-    var rows by remember(file.id) { mutableStateOf<List<List<String>>?>(null) }
+    var sheets by remember(file.id) { mutableStateOf<List<ExcelSheet>?>(null) }
+    var activeSheetIdx by remember(file.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(file.id) {
-        rows = repository.readCsvRows(file)
+        sheets = repository.readExcelSheets(file)
+        activeSheetIdx = 0
     }
 
-    val loadedRows = rows
-    if (loadedRows == null) {
+    val loadedSheets = sheets
+    if (loadedSheets == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
         }
         return
     }
 
-    if (loadedRows.isEmpty()) {
+    if (loadedSheets.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("表格内容为空", color = folioColors.inkMuted)
+            Text(
+                text = if (file.extension == "xls") "旧版二进制 .xls 暂不支持内置解析，可点底部「打开」" else "表格内容为空",
+                color = folioColors.inkMuted
+            )
         }
         return
     }
 
-    val colCount = loadedRows.maxOfOrNull { it.size } ?: 1
+    val safeSheetIdx = activeSheetIdx.coerceIn(0, loadedSheets.lastIndex)
+    val loadedRows = loadedSheets[safeSheetIdx].rows
+    val colCount = (loadedRows.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
 
@@ -579,6 +618,37 @@ private fun TableFilePreview(
             .background(folioColors.surfaceSubtle)
             .padding(14.dp)
     ) {
+        if (loadedSheets.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                loadedSheets.forEachIndexed { idx, sheet ->
+                    val selected = idx == safeSheetIdx
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) FolioTableTint else MaterialTheme.colorScheme.surface,
+                        border = if (selected) null else BorderStroke(0.75.dp, folioColors.hairline),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { activeSheetIdx = idx }
+                    ) {
+                        Text(
+                            text = sheet.name,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -655,11 +725,14 @@ private fun TextFilePreview(
     onSave: (String) -> Unit
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
     val isMarkdownFile = file.extension in setOf("md", "markdown")
     var textContent by remember(file.id) { mutableStateOf<String?>(null) }
     var showFormattedMarkdown by remember(file.id) { mutableStateOf(isMarkdownFile) }
     var isEditing by remember(file.id) { mutableStateOf(false) }
     var draftText by remember(file.id) { mutableStateOf("") }
+    var tocExpanded by remember(file.id) { mutableStateOf(false) }
 
     LaunchedEffect(file.id) {
         val loaded = repository.readTextContent(file)
@@ -674,6 +747,10 @@ private fun TextFilePreview(
         }
         return
     }
+
+    val headings = remember(loaded) { extractMarkdownHeadings(loaded) }
+    val markdownScrollState = rememberScrollState()
+    val headingOffsets = remember(file.id, loaded) { mutableMapOf<Int, Float>() }
 
     Column(
         modifier = Modifier
@@ -739,10 +816,62 @@ private fun TextFilePreview(
                     }
                 }
             } else {
-                TextButton(onClick = { isEditing = true }) {
-                    Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("编辑")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showFormattedMarkdown && headings.size >= 2) {
+                        Box {
+                            TextButton(
+                                onClick = { tocExpanded = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("markdown_toc_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                    contentDescription = "文档大纲",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("大纲")
+                            }
+                            FolioDropdownMenu(
+                                expanded = tocExpanded,
+                                onDismissRequest = { tocExpanded = false },
+                                alignment = Alignment.TopEnd,
+                                headerLabel = "文档大纲 (${headings.size})",
+                                minWidth = 210.dp,
+                                maxWidth = 270.dp
+                            ) {
+                                headings.take(18).forEach { h ->
+                                    val indentPrefix = when (h.level) {
+                                        1 -> ""
+                                        2 -> "  "
+                                        3 -> "    "
+                                        else -> "      "
+                                    }
+                                    FolioDropdownItem(
+                                        label = "$indentPrefix${h.text}",
+                                        subtitle = "H${h.level}",
+                                        onClick = {
+                                            tocExpanded = false
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val targetY = (headingOffsets[h.index] ?: 0f).toInt().coerceAtLeast(0)
+                                            coroutineScope.launch {
+                                                markdownScrollState.animateScrollTo(targetY)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    TextButton(onClick = { isEditing = true }) {
+                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("编辑")
+                    }
                 }
             }
         }
@@ -771,10 +900,15 @@ private fun TextFilePreview(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(markdownScrollState)
                             .padding(horizontal = 20.dp, vertical = 18.dp)
                     ) {
-                        MarkdownDocumentView(markdown = loaded)
+                        MarkdownDocumentView(
+                            markdown = loaded,
+                            onHeadingPositioned = { idx, yPx ->
+                                headingOffsets[idx] = yPx
+                            }
+                        )
                     }
                 }
                 else -> {

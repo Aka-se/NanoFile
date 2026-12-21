@@ -19,6 +19,7 @@ import com.example.model.LayoutMode
 import com.example.model.MountedFolder
 import com.example.model.NavDirection
 import com.example.model.PickerConfig
+import com.example.model.QuickFilter
 import com.example.model.SearchScope
 import com.example.model.SortOption
 import com.example.model.StorageShortcut
@@ -61,6 +62,8 @@ data class FolioUiState(
     val layoutMode: LayoutMode = LayoutMode.GRID,
     val sortOption: SortOption = SortOption.NEWEST,
     val categoryFilter: FileCategory = FileCategory.ALL,
+    val quickFilter: QuickFilter = QuickFilter.NONE,
+    val showHiddenFiles: Boolean = false,
     val searchActive: Boolean = false,
     val searchQuery: String = "",
     val searchScope: SearchScope = SearchScope.CURRENT_PROJECT,
@@ -110,6 +113,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val initialMounted = prefs.mountedFolders.first()
             val initialSort = prefs.sortOption.first()
             val initialLayout = prefs.layoutMode.first()
+            val initialShowHidden = prefs.showHiddenFiles.first()
             val initialPins = prefs.pinnedFolderIds.first()
             val initialRecents = prefs.recentFolderIds.first()
             val savedLocation = prefs.lastLocationId.first()
@@ -143,26 +147,38 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     pinnedFolderIds = initialPins,
                     sortOption = initialSort,
                     layoutMode = initialLayout,
+                    showHiddenFiles = initialShowHidden,
                     expandedTreeIds = initialExpanded
                 )
             }
             refreshPinnedAndRecent(initialPins, initialRecents, initialMounted)
             refreshCurrentLocation()
 
-            // Observe ONLY preferences that actually change sort/layout/mounts/pins (never trigger full reload on recentIds!)
+            // Observe ONLY preferences that actually change sort/layout/mounts/hidden
             launch {
                 combine(
                     prefs.mountedFolders,
                     prefs.sortOption,
-                    prefs.layoutMode
-                ) { mounted, sort, layout -> Triple(mounted, sort, layout) }
+                    prefs.layoutMode,
+                    prefs.showHiddenFiles
+                ) { mounted, sort, layout, showHidden ->
+                    Quad(mounted, sort, layout, showHidden)
+                }
                     .distinctUntilChanged()
-                    .collect { (mounted, sort, layout) ->
+                    .collect { (mounted, sort, layout, showHidden) ->
                         val prev = _uiState.value
-                        val changed = prev.mountedFolders != mounted || prev.sortOption != sort || prev.layoutMode != layout
+                        val changed = prev.mountedFolders != mounted ||
+                            prev.sortOption != sort ||
+                            prev.layoutMode != layout ||
+                            prev.showHiddenFiles != showHidden
                         if (changed) {
                             _uiState.update {
-                                it.copy(mountedFolders = mounted, sortOption = sort, layoutMode = layout)
+                                it.copy(
+                                    mountedFolders = mounted,
+                                    sortOption = sort,
+                                    layoutMode = layout,
+                                    showHiddenFiles = showHidden
+                                )
                             }
                             refreshCurrentLocation()
                         }
@@ -270,7 +286,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
         // Instant O(1) RAM cache hit -> zero-frame latency transition!
         val cachedNodes = if (!state.isSearchingOrCrossFolder) {
-            repository.getCachedListingSync(folderId)
+            repository.getCachedListingSync(folderId, state.showHiddenFiles)
         } else null
 
         val quickTitleNode = (state.subfolders + state.siblingFolders + state.pinnedNodes + state.recentNodes)
@@ -278,7 +294,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update { current ->
             if (cachedNodes != null) {
-                val (folders, files, counts) = partitionAndSort(cachedNodes, current.categoryFilter, current.sortOption)
+                val (folders, files, counts) = partitionAndSort(
+                    cachedNodes,
+                    current.categoryFilter,
+                    current.quickFilter,
+                    current.sortOption
+                )
                 current.copy(
                     currentFolderId = folderId,
                     currentFolderNode = quickTitleNode ?: current.currentFolderNode,
@@ -352,6 +373,21 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCategoryFilter(category: FileCategory) {
         _uiState.update { it.copy(categoryFilter = category, previewFileIndex = null) }
+        refreshCurrentLocation()
+    }
+
+    fun setQuickFilter(filter: QuickFilter) {
+        val next = if (_uiState.value.quickFilter == filter) QuickFilter.NONE else filter
+        _uiState.update { it.copy(quickFilter = next, previewFileIndex = null) }
+        refreshCurrentLocation()
+    }
+
+    fun toggleShowHiddenFiles() {
+        val next = !_uiState.value.showHiddenFiles
+        _uiState.update { it.copy(showHiddenFiles = next) }
+        viewModelScope.launch {
+            prefs.setShowHiddenFiles(next)
+        }
         refreshCurrentLocation()
     }
 
@@ -452,8 +488,31 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addSelection(nodeId: String): Boolean {
+        if (nodeId in _uiState.value.selectedNodeIds) return false
+        _uiState.update { it.copy(selectedNodeIds = it.selectedNodeIds + nodeId) }
+        return true
+    }
+
     fun clearSelection() {
         _uiState.update { it.copy(selectedNodeIds = emptySet()) }
+    }
+
+    suspend fun listSubfoldersForBreadcrumb(folderId: String): List<FileNode> {
+        return repository.listSubfoldersOf(folderId, _uiState.value.mountedFolders, _uiState.value.showHiddenFiles)
+    }
+
+    fun extractZipArchive(node: FileNode) {
+        viewModelScope.launch {
+            val res = repository.extractZipArchive(node)
+            if (res.isSuccess) {
+                val dir = res.getOrNull()
+                showMessage("已解压到「${dir?.name ?: "目标目录"}」")
+                refreshCurrentLocation()
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "解压失败")
+            }
+        }
     }
 
     fun getSelectedNodes(): List<FileNode> {
@@ -679,7 +738,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 expandedIds = state.expandedTreeIds,
                 currentFolderId = state.currentFolderId,
                 pinnedIds = state.pinnedFolderIds,
-                mountedFolders = state.mountedFolders
+                mountedFolders = state.mountedFolders,
+                showHidden = state.showHiddenFiles
             )
             _uiState.update { it.copy(directoryTree = tree) }
         }
@@ -693,6 +753,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val targetFolderId = state.currentFolderId
             if (targetFolderId.isBlank()) return@launch
             val mounted = state.mountedFolders
+            val showHidden = state.showHiddenFiles
 
             val isScopedSearchOrFilter = (state.searchActive && state.searchQuery.isNotBlank()) ||
                 (state.searchScope != SearchScope.CURRENT_FOLDER && state.categoryFilter != FileCategory.ALL)
@@ -712,7 +773,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                             mountedFolders = mounted
                         ) to false
                     } else {
-                        repository.listChildrenFast(targetFolderId, mounted)
+                        repository.listChildrenFast(targetFolderId, mounted, showHidden = showHidden)
                     }
                 }
                 val (nodes, enrich) = listDeferred.await()
@@ -730,6 +791,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val (sortedFolders, sortedFiles, countsByCategory) = partitionAndSort(
                 rawNodes,
                 latestState.categoryFilter,
+                latestState.quickFilter,
                 latestState.sortOption
             )
 
@@ -754,12 +816,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             // Phase 2: Non-blocking background enrichment for frosted folder peeks & text excerpts
             if (needsEnrichment && !isScopedSearchOrFilter) {
                 enrichJob = viewModelScope.launch {
-                    val enriched = repository.enrichChildren(targetFolderId, rawNodes, mounted)
+                    val enriched = repository.enrichChildren(targetFolderId, rawNodes, mounted, showHidden = showHidden)
                     val cur = _uiState.value
                     if (cur.currentFolderId != targetFolderId) return@launch
                     val (enrFolders, enrFiles, enrCounts) = partitionAndSort(
                         enriched,
                         cur.categoryFilter,
+                        cur.quickFilter,
                         cur.sortOption
                     )
                     _uiState.update {
@@ -777,6 +840,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private fun partitionAndSort(
         rawNodes: List<FileNode>,
         categoryFilter: FileCategory,
+        quickFilter: QuickFilter,
         sortOption: SortOption
     ): Triple<List<FileNode>, List<FileNode>, Map<FileCategory, Int>> {
         val allFilesUnfiltered = ArrayList<FileNode>(rawNodes.size)
@@ -785,10 +849,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         var pdfCount = 0
         var txtCount = 0
         var tblCount = 0
+        var mediaCount = 0
+        var archiveCount = 0
 
         for (node in rawNodes) {
             if (node.isDirectory) {
-                if (categoryFilter == FileCategory.ALL) rawFolders.add(node)
+                if (categoryFilter == FileCategory.ALL && quickFilter == QuickFilter.NONE) rawFolders.add(node)
             } else {
                 allFilesUnfiltered.add(node)
                 when (node.category) {
@@ -796,6 +862,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     FileCategory.PDF -> pdfCount++
                     FileCategory.TEXT -> txtCount++
                     FileCategory.TABLE -> tblCount++
+                    FileCategory.MEDIA -> mediaCount++
+                    FileCategory.ARCHIVE -> archiveCount++
                     else -> {}
                 }
             }
@@ -806,13 +874,23 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             FileCategory.IMAGE to imgCount,
             FileCategory.PDF to pdfCount,
             FileCategory.TEXT to txtCount,
-            FileCategory.TABLE to tblCount
+            FileCategory.TABLE to tblCount,
+            FileCategory.MEDIA to mediaCount,
+            FileCategory.ARCHIVE to archiveCount
         )
 
-        val filteredFiles = if (categoryFilter == FileCategory.ALL) {
-            allFilesUnfiltered
-        } else {
-            allFilesUnfiltered.filter { it.category == categoryFilter }
+        val nowMs = System.currentTimeMillis()
+        val sevenDaysAgoMs = nowMs - 7L * 24L * 60L * 60L * 1000L
+        val tenMbBytes = 10L * 1024L * 1024L
+
+        val filteredFiles = allFilesUnfiltered.filter { file ->
+            val catOk = categoryFilter == FileCategory.ALL || file.category == categoryFilter
+            val quickOk = when (quickFilter) {
+                QuickFilter.NONE -> true
+                QuickFilter.RECENT_7D -> file.lastModified >= sevenDaysAgoMs
+                QuickFilter.LARGE_10MB -> file.sizeBytes >= tenMbBytes
+            }
+            catOk && quickOk
         }
 
         return Triple(
@@ -821,6 +899,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             countsByCategory
         )
     }
+
+    private data class Quad<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D
+    )
 
     private data class FiveTuple<A, B, C, D, E>(
         val first: A,

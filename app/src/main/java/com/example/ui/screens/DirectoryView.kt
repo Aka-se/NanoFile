@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -51,8 +54,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,19 +88,32 @@ fun DirectoryView(
     recentNodes: List<FileNode>,
     mountedFolders: List<MountedFolder>,
     currentFolderId: String,
+    showHiddenFiles: Boolean,
     locateCurrentSignal: Int,
     scrollToTopSignal: Int,
     onRequestAllFilesAccess: () -> Unit,
     onSelectFolder: (folderId: String, switchToContent: Boolean) -> Unit,
     onToggleExpand: (String) -> Unit,
+    onToggleShowHidden: () -> Unit,
     onMountDeviceFolder: () -> Unit,
     onUnmountFolder: (String) -> Unit,
     onFolderLongClick: (FileNode) -> Unit,
+    onScrolledChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     val density = LocalDensity.current
+
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
+    LaunchedEffect(isScrolled) {
+        onScrolledChanged(isScrolled)
+    }
 
     // Merge pinned + recent into one compact deduplicated pill strip
     val quickHistoryPills = remember(pinnedNodes, recentNodes) {
@@ -316,32 +336,70 @@ fun DirectoryView(
                     )
                 }
 
-                Surface(
-                    onClick = if (hasAllFilesAccess) onMountDeviceFolder else onRequestAllFilesAccess,
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (hasAllFilesAccess) folioColors.surfaceSubtle else MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (hasAllFilesAccess) folioColors.hairline else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    ),
-                    modifier = Modifier.testTag("mount_device_folder_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    // Hidden files quick switch pill
+                    Surface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleShowHidden()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (showHiddenFiles) MaterialTheme.colorScheme.primaryContainer else folioColors.surfaceSubtle,
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (showHiddenFiles) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else folioColors.hairline
+                        ),
+                        modifier = Modifier.testTag("directory_hidden_toggle")
                     ) {
-                        Icon(
-                            imageVector = if (hasAllFilesAccess) Icons.Rounded.PhoneAndroid else Icons.Rounded.LockOpen,
-                            contentDescription = null,
-                            tint = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = if (hasAllFilesAccess) "外接 SD" else "开启权限",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showHiddenFiles) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                contentDescription = "显示或隐藏隐藏文件",
+                                tint = if (showHiddenFiles) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "隐藏",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (showHiddenFiles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = if (hasAllFilesAccess) onMountDeviceFolder else onRequestAllFilesAccess,
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (hasAllFilesAccess) folioColors.surfaceSubtle else MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (hasAllFilesAccess) folioColors.hairline else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.testTag("mount_device_folder_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (hasAllFilesAccess) Icons.Rounded.PhoneAndroid else Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (hasAllFilesAccess) "外接 SD" else "开启权限",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (hasAllFilesAccess) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -433,7 +491,10 @@ private fun SlimDirectoryTreeRow(
     onLongClick: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
-    val indent = (entry.depth.coerceAtMost(6) * 16).dp
+    val haptics = LocalHapticFeedback.current
+    val clampedDepth = entry.depth.coerceAtMost(6)
+    val indent = (clampedDepth * 16).dp
+    val guideLineColor = folioColors.hairline.copy(alpha = 0.85f)
     val rowShape = when {
         isFirst && isLast -> RoundedCornerShape(16.dp)
         isFirst -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -458,9 +519,26 @@ private fun SlimDirectoryTreeRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp)
+                .drawBehind {
+                    if (clampedDepth > 0) {
+                        val strokePx = 1.dp.toPx()
+                        for (level in 0 until clampedDepth) {
+                            val x = (20 + level * 16).dp.toPx()
+                            drawLine(
+                                color = guideLineColor,
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
+                                strokeWidth = strokePx
+                            )
+                        }
+                    }
+                }
                 .combinedClickable(
                     onClick = onOpenContent,
-                    onLongClick = onLongClick
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
                 )
                 .padding(start = 6.dp + indent, end = 8.dp)
                 .testTag("tree_row_${entry.node.name}"),
@@ -485,7 +563,10 @@ private fun SlimDirectoryTreeRow(
                         .minimumInteractiveComponentSize()
                         .size(28.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onToggleExpand)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleExpand()
+                        }
                         .testTag("tree_expand_${entry.node.name}"),
                     contentAlignment = Alignment.Center
                 ) {

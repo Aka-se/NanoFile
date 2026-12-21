@@ -106,6 +106,32 @@ object ThumbnailCache {
         }
     }
 
+    suspend fun loadOfficeThumbnailBitmap(
+        context: Context,
+        localPath: String?,
+        contentUri: Uri?,
+        targetWidthPx: Int = 360
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val key = "office:${localPath ?: contentUri?.toString()}:$targetWidthPx"
+        bitmapCache.get(key)?.let { return@withContext it }
+        val bmp = OfficeAndCadParser.extractOfficeThumbnail(context, localPath, contentUri, targetWidthPx)
+        if (bmp != null) bitmapCache.put(key, bmp)
+        bmp
+    }
+
+    suspend fun loadDwgThumbnailBitmap(
+        context: Context,
+        localPath: String?,
+        contentUri: Uri?,
+        targetWidthPx: Int = 420
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val key = "dwg:${localPath ?: contentUri?.toString()}:$targetWidthPx"
+        bitmapCache.get(key)?.let { return@withContext it }
+        val (bmp, _) = OfficeAndCadParser.extractDwgEmbeddedPreview(context, localPath, contentUri, targetWidthPx)
+        if (bmp != null) bitmapCache.put(key, bmp)
+        bmp
+    }
+
     fun evictAll() {
         bitmapCache.evictAll()
     }

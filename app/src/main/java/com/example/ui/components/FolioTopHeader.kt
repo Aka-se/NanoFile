@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,9 +48,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +69,7 @@ import com.example.model.FileNode
 import com.example.model.NavDirection
 import com.example.model.PickerConfig
 import com.example.ui.theme.LocalFolioColors
+import kotlinx.coroutines.launch
 
 /**
  * Shared spatial orientation header across both Directory and Content views:
@@ -79,14 +89,26 @@ fun FolioTopHeader(
     dockViewMode: DockViewMode,
     navDirection: NavDirection,
     pickerConfig: PickerConfig,
+    isScrolled: Boolean = false,
     onNavigateUp: () -> Unit,
     onBreadcrumbClick: (String) -> Unit,
+    onLoadSegmentSubfolders: suspend (String) -> List<FileNode> = { emptyList() },
     onSiblingClick: (String) -> Unit,
     onTogglePinCurrent: () -> Unit,
     onCancelPicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptics = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val dividerAlpha by animateFloatAsState(
+        targetValue = if (isScrolled) 1f else 0.25f,
+        animationSpec = tween(180),
+        label = "header_divider_alpha"
+    )
+    var openBreadcrumbId by remember { mutableStateOf<String?>(null) }
+    var breadcrumbSubfolders by remember { mutableStateOf<List<FileNode>>(emptyList()) }
+    var loadingBreadcrumbSubs by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -150,26 +172,103 @@ fun FolioTopHeader(
             ) {
                 breadcrumbs.forEachIndexed { idx, segment ->
                     val isLast = idx == breadcrumbs.lastIndex
-                    Text(
-                        text = segment.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = if (isLast) MaterialTheme.colorScheme.onBackground else folioColors.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = !isLast) { onBreadcrumbClick(segment.id) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                            .testTag("breadcrumb_${segment.label}")
-                    )
+                    val isMenuOpen = openBreadcrumbId == segment.id
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(
+                                    if (isMenuOpen) folioColors.surfaceSubtle
+                                    else MaterialTheme.colorScheme.background
+                                )
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    openBreadcrumbId = segment.id
+                                    loadingBreadcrumbSubs = true
+                                    breadcrumbSubfolders = emptyList()
+                                    coroutineScope.launch {
+                                        breadcrumbSubfolders = onLoadSegmentSubfolders(segment.id)
+                                        loadingBreadcrumbSubs = false
+                                    }
+                                }
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                .testTag("breadcrumb_${segment.label}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = segment.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (isLast) MaterialTheme.colorScheme.onBackground else folioColors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "展开${segment.label}子目录",
+                                tint = folioColors.inkMuted.copy(alpha = 0.6f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+
+                        FolioDropdownMenu(
+                            expanded = isMenuOpen,
+                            onDismissRequest = { openBreadcrumbId = null },
+                            alignment = Alignment.TopStart,
+                            headerLabel = "${segment.label} · 快捷跳转",
+                            minWidth = 200.dp,
+                            maxWidth = 256.dp
+                        ) {
+                            if (!isLast) {
+                                FolioDropdownItem(
+                                    label = "回到「${segment.label}」",
+                                    leadingIcon = Icons.Rounded.FolderOpen,
+                                    onClick = {
+                                        openBreadcrumbId = null
+                                        onBreadcrumbClick(segment.id)
+                                    }
+                                )
+                                FolioDropdownDivider()
+                            }
+                            if (loadingBreadcrumbSubs) {
+                                Text(
+                                    text = "正在读取子目录…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = folioColors.inkMuted,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            } else if (breadcrumbSubfolders.isEmpty()) {
+                                Text(
+                                    text = "该层级暂无子文件夹",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = folioColors.inkMuted,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            } else {
+                                breadcrumbSubfolders.take(14).forEach { sub ->
+                                    val isCurrentBranch = breadcrumbs.any { it.id == sub.id } || sub.id == currentFolderId
+                                    FolioDropdownItem(
+                                        label = sub.name,
+                                        leadingIcon = if (isCurrentBranch) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                                        selected = isCurrentBranch,
+                                        onClick = {
+                                            openBreadcrumbId = null
+                                            onBreadcrumbClick(sub.id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (!isLast) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = folioColors.inkMuted.copy(alpha = 0.65f),
+                            tint = folioColors.inkMuted.copy(alpha = 0.55f),
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -314,7 +413,7 @@ fun FolioTopHeader(
 
         HorizontalDivider(
             thickness = 0.75.dp,
-            color = folioColors.hairline
+            color = folioColors.hairline.copy(alpha = dividerAlpha)
         )
     }
 }

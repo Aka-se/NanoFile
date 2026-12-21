@@ -222,6 +222,11 @@ fun FolioApp(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var contextMenuNode by remember { mutableStateOf<FileNode?>(null) }
+    var isHeaderScrolled by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.dockViewMode, state.currentFolderId) {
+        isHeaderScrolled = false
+    }
 
     // Zero-permission SAF folder mount launcher (Samsung internal/SD folders)
     val mountTreeLauncher = rememberLauncherForActivityResult(
@@ -307,8 +312,10 @@ fun FolioApp(
                         dockViewMode = state.dockViewMode,
                         navDirection = state.navDirection,
                         pickerConfig = state.pickerConfig,
+                        isScrolled = isHeaderScrolled,
                         onNavigateUp = { viewModel.navigateUp() },
                         onBreadcrumbClick = { viewModel.navigateToFolder(it) },
+                        onLoadSegmentSubfolders = { segId -> viewModel.listSubfoldersForBreadcrumb(segId) },
                         onSiblingClick = { viewModel.navigateToFolder(it) },
                         onTogglePinCurrent = { viewModel.togglePinFolder(state.currentFolderId) },
                         onCancelPicker = onCancelPicker
@@ -331,6 +338,7 @@ fun FolioApp(
                                     recentNodes = state.recentNodes,
                                     mountedFolders = state.mountedFolders,
                                     currentFolderId = state.currentFolderId,
+                                    showHiddenFiles = state.showHiddenFiles,
                                     locateCurrentSignal = state.directoryLocateSignal,
                                     scrollToTopSignal = state.directoryScrollTopSignal,
                                     onRequestAllFilesAccess = onRequestAllFilesAccess,
@@ -338,9 +346,11 @@ fun FolioApp(
                                         viewModel.navigateToFolder(id, switchToContent)
                                     },
                                     onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
+                                    onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
                                     onMountDeviceFolder = { mountTreeLauncher.launch(null) },
                                     onUnmountFolder = { viewModel.unmountFolder(it) },
-                                    onFolderLongClick = { contextMenuNode = it }
+                                    onFolderLongClick = { contextMenuNode = it },
+                                    onScrolledChanged = { isHeaderScrolled = it }
                                 )
                             }
                             DockViewMode.CONTENT -> {
@@ -357,6 +367,8 @@ fun FolioApp(
                                     layoutMode = state.layoutMode,
                                     sortOption = state.sortOption,
                                     categoryFilter = state.categoryFilter,
+                                    quickFilter = state.quickFilter,
+                                    showHiddenFiles = state.showHiddenFiles,
                                     searchActive = state.searchActive,
                                     searchQuery = state.searchQuery,
                                     searchScope = state.searchScope,
@@ -367,6 +379,8 @@ fun FolioApp(
                                     onToggleSearch = { viewModel.toggleSearchActive(it) },
                                     onScopeChange = { viewModel.setSearchScope(it) },
                                     onCategoryChange = { viewModel.setCategoryFilter(it) },
+                                    onQuickFilterChange = { viewModel.setQuickFilter(it) },
+                                    onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
                                     onSortChange = { viewModel.setSortOption(it) },
                                     onToggleLayout = { viewModel.toggleLayoutMode() },
                                     onToggleFoldersExpanded = { viewModel.toggleFoldersSectionExpanded() },
@@ -384,8 +398,10 @@ fun FolioApp(
                                     onFileLongClick = { file ->
                                         viewModel.toggleSelection(file.id)
                                     },
+                                    onDragSelectFile = { nodeId -> viewModel.addSelection(nodeId) },
                                     onFileMoreClick = { file -> contextMenuNode = file },
-                                    onOpenCreateSheet = { viewModel.setShowCreateSheet(true) }
+                                    onOpenCreateSheet = { viewModel.setShowCreateSheet(true) },
+                                    onScrolledChanged = { isHeaderScrolled = it }
                                 )
                             }
                         }
@@ -443,6 +459,7 @@ fun FolioApp(
                 onCopy = { file -> viewModel.openTransferPicker(listOf(file), isMove = false) },
                 onDelete = { file -> viewModel.openDeleteConfirmation(listOf(file)) },
                 onSaveText = { file, text -> viewModel.saveEditedText(file, text) },
+                onExtractZip = { file -> viewModel.extractZipArchive(file) },
                 onPickAttachment = { file -> onReturnPickedFiles(listOf(file)) }
             )
         }

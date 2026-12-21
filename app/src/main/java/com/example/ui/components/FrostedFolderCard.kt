@@ -424,16 +424,54 @@ fun PeekMiniCard(
                 }
             }
             FileCategory.TABLE -> {
+                val ext = item.name.substringAfterLast('.', "CSV").uppercase()
                 MiniDocSheetPlaceholder(
-                    badge = "CSV",
+                    badge = ext.take(4),
                     badgeColor = FolioTableTint,
                     badgeBg = FolioTableSoft,
                     isTable = true
                 )
             }
-            else -> {
+            FileCategory.OFFICE -> {
+                val isPpt = item.name.endsWith(".ppt", true) || item.name.endsWith(".pptx", true) || item.name.endsWith(".ppsx", true)
                 MiniDocSheetPlaceholder(
-                    badge = if (item.name.endsWith(".md", true)) "MD" else "DOC",
+                    badge = if (isPpt) "PPT" else "DOC",
+                    badgeColor = if (isPpt) Color(0xFFD04A2B) else Color(0xFF2358B8),
+                    badgeBg = if (isPpt) Color(0xFFFFF0EC) else Color(0xFFEDF3FF),
+                    snippet = item.snippet
+                )
+            }
+            FileCategory.CAD -> {
+                var dwgBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(item.id) {
+                    if (item.name.endsWith(".dwg", true)) {
+                        dwgBmp = ThumbnailCache.loadDwgThumbnailBitmap(
+                            context = context,
+                            localPath = item.localPath,
+                            contentUri = item.contentUri,
+                            targetWidthPx = 160
+                        )
+                    }
+                }
+                if (dwgBmp != null) {
+                    Image(
+                        bitmap = dwgBmp!!.asImageBitmap(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    MiniDocSheetPlaceholder(
+                        badge = item.name.substringAfterLast('.', "CAD").uppercase().take(3),
+                        badgeColor = Color(0xFF0E7A78),
+                        badgeBg = Color(0xFFE9F7F6)
+                    )
+                }
+            }
+            else -> {
+                val ext = item.name.substringAfterLast('.', "TXT").uppercase().take(4)
+                MiniDocSheetPlaceholder(
+                    badge = ext,
                     badgeColor = FolioTextTint,
                     badgeBg = FolioTextSoft,
                     snippet = item.snippet

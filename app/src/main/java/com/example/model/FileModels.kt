@@ -22,10 +22,27 @@ enum class FileCategory(val label: String) {
     ALL("全部"),
     IMAGE("图片"),
     PDF("PDF"),
+    OFFICE("办公"),
     TEXT("文档"),
     TABLE("表格"),
+    CAD("图纸"),
+    MEDIA("影音"),
+    ARCHIVE("压缩包"),
     OTHER("其他")
 }
+
+enum class QuickFilter(val label: String) {
+    NONE("不限"),
+    RECENT_7D("近7天"),
+    LARGE_10MB("大文件")
+}
+
+data class ZipEntryInfo(
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val compressedBytes: Long
+)
 
 enum class SortOption(val label: String, val shortLabel: String) {
     NEWEST("最新修改优先", "最新"),
@@ -173,16 +190,62 @@ object FileFormatting {
     fun categorizeFile(name: String, mimeType: String): FileCategory {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return when {
-            mimeType.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp") ->
+            mimeType.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp", "svg") ->
                 FileCategory.IMAGE
             mimeType == "application/pdf" || ext == "pdf" ->
                 FileCategory.PDF
-            ext in setOf("csv", "tsv") || mimeType.contains("csv") || mimeType.contains("spreadsheet") ->
+            ext in setOf("ppt", "pptx", "pps", "ppsx", "odp", "doc", "docx", "odt", "rtf") ||
+                mimeType.contains("presentation") || mimeType.contains("powerpoint") ||
+                mimeType.contains("wordprocessingml") || mimeType == "application/msword" ->
+                FileCategory.OFFICE
+            ext in setOf("csv", "tsv", "xlsx", "xls", "ods") ||
+                mimeType.contains("csv") || mimeType.contains("spreadsheet") || mimeType.contains("excel") ->
                 FileCategory.TABLE
-            mimeType.startsWith("text/") || ext in setOf("txt", "md", "markdown", "json", "xml", "log", "yaml", "yml", "kt", "py") ->
+            ext in setOf("dwg", "dxf") || mimeType.contains("acad") || mimeType.contains("dwg") || mimeType.contains("dxf") ->
+                FileCategory.CAD
+            mimeType.startsWith("video/") || mimeType.startsWith("audio/") ||
+                ext in setOf("mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "m4a", "wav", "flac", "ogg", "aac") ->
+                FileCategory.MEDIA
+            ext in setOf("zip", "jar", "apk") || mimeType == "application/zip" ->
+                FileCategory.ARCHIVE
+            mimeType.startsWith("text/") || ext in setOf(
+                "txt", "md", "markdown", "json", "xml", "log", "yaml", "yml",
+                "kt", "java", "py", "js", "ts", "tsx", "jsx", "html", "htm", "css", "sh", "sql", "ini", "conf", "toml", "properties"
+            ) ->
                 FileCategory.TEXT
             else -> FileCategory.OTHER
         }
+    }
+
+    fun isPresentationFile(name: String, mimeType: String = ""): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in setOf("ppt", "pptx", "pps", "ppsx", "odp") ||
+            mimeType.contains("presentation") || mimeType.contains("powerpoint")
+    }
+
+    fun isWordFile(name: String, mimeType: String = ""): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in setOf("doc", "docx", "odt", "rtf") ||
+            mimeType.contains("wordprocessingml") || mimeType == "application/msword"
+    }
+
+    fun isExcelFile(name: String, mimeType: String = ""): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in setOf("xlsx", "xls", "ods") || mimeType.contains("spreadsheet") || mimeType.contains("excel")
+    }
+
+    fun isDwgFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "dwg"
+
+    fun isDxfFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "dxf"
+
+    fun isVideoFile(name: String, mimeType: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return mimeType.startsWith("video/") || ext in setOf("mp4", "mov", "mkv", "webm", "avi", "m4v")
+    }
+
+    fun isAudioFile(name: String, mimeType: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return mimeType.startsWith("audio/") || ext in setOf("mp3", "m4a", "wav", "flac", "ogg", "aac")
     }
 
     fun guessMimeType(name: String): String {
@@ -191,13 +254,35 @@ object FileFormatting {
             "png" -> "image/png"
             "webp" -> "image/webp"
             "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
             "pdf" -> "application/pdf"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx", "ppsx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "rtf" -> "application/rtf"
+            "dwg" -> "image/vnd.dwg"
+            "dxf" -> "image/vnd.dxf"
             "csv" -> "text/csv"
             "tsv" -> "text/tab-separated-values"
             "md", "markdown" -> "text/markdown"
             "txt", "log" -> "text/plain"
             "json" -> "application/json"
             "xml" -> "application/xml"
+            "html", "htm" -> "text/html"
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "flac" -> "audio/flac"
+            "ogg" -> "audio/ogg"
+            "aac" -> "audio/aac"
+            "zip" -> "application/zip"
             else -> "application/octet-stream"
         }
     }

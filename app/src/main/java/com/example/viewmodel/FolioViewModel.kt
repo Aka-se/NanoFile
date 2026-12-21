@@ -247,13 +247,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (mode == DockViewMode.DIRECTORY) {
             _uiState.update { state ->
                 val ancestorIds = state.breadcrumbs.map { it.id }
+                val patchedTree = state.directoryTree.map { entry ->
+                    entry.copy(isCurrent = entry.node.id == state.currentFolderId)
+                }
                 state.copy(
                     dockViewMode = mode,
                     expandedTreeIds = state.expandedTreeIds + ancestorIds + state.currentFolderId,
-                    directoryLocateSignal = state.directoryLocateSignal + 1
+                    directoryTree = patchedTree
                 )
             }
-            refreshDirectoryTreeOnly()
+            refreshDirectoryTreeOnly(locateOnComplete = true)
         } else {
             _uiState.update { it.copy(dockViewMode = mode) }
         }
@@ -730,18 +733,28 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun refreshDirectoryTreeOnly() {
+    private fun refreshDirectoryTreeOnly(locateOnComplete: Boolean = false) {
         treeJob?.cancel()
         treeJob = viewModelScope.launch {
             val state = _uiState.value
+            val targetId = state.currentFolderId
             val tree = repository.buildDirectoryTree(
                 expandedIds = state.expandedTreeIds,
-                currentFolderId = state.currentFolderId,
+                currentFolderId = targetId,
                 pinnedIds = state.pinnedFolderIds,
                 mountedFolders = state.mountedFolders,
                 showHidden = state.showHiddenFiles
             )
-            _uiState.update { it.copy(directoryTree = tree) }
+            _uiState.update { current ->
+                current.copy(
+                    directoryTree = tree,
+                    directoryLocateSignal = if (locateOnComplete && current.currentFolderId == targetId) {
+                        current.directoryLocateSignal + 1
+                    } else {
+                        current.directoryLocateSignal
+                    }
+                )
+            }
         }
     }
 
@@ -810,7 +823,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
             // Build directory tree ONLY when user is in Directory view!
             if (_uiState.value.dockViewMode == DockViewMode.DIRECTORY) {
-                refreshDirectoryTreeOnly()
+                refreshDirectoryTreeOnly(locateOnComplete = true)
             }
 
             // Phase 2: Non-blocking background enrichment for frosted folder peeks & text excerpts
@@ -847,8 +860,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val rawFolders = ArrayList<FileNode>()
         var imgCount = 0
         var pdfCount = 0
+        var officeCount = 0
         var txtCount = 0
         var tblCount = 0
+        var cadCount = 0
         var mediaCount = 0
         var archiveCount = 0
 
@@ -860,8 +875,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 when (node.category) {
                     FileCategory.IMAGE -> imgCount++
                     FileCategory.PDF -> pdfCount++
+                    FileCategory.OFFICE -> officeCount++
                     FileCategory.TEXT -> txtCount++
                     FileCategory.TABLE -> tblCount++
+                    FileCategory.CAD -> cadCount++
                     FileCategory.MEDIA -> mediaCount++
                     FileCategory.ARCHIVE -> archiveCount++
                     else -> {}
@@ -873,8 +890,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             FileCategory.ALL to allFilesUnfiltered.size,
             FileCategory.IMAGE to imgCount,
             FileCategory.PDF to pdfCount,
+            FileCategory.OFFICE to officeCount,
             FileCategory.TEXT to txtCount,
             FileCategory.TABLE to tblCount,
+            FileCategory.CAD to cadCount,
             FileCategory.MEDIA to mediaCount,
             FileCategory.ARCHIVE to archiveCount
         )

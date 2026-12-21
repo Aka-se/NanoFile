@@ -81,7 +81,9 @@ data class FolderPeekItem(
     val category: FileCategory,
     val localPath: String? = null,
     val contentUri: Uri? = null,
-    val snippet: String? = null
+    val snippet: String? = null,
+    val isSubfolder: Boolean = false,
+    val sizeBytes: Long = 0L
 )
 
 data class FolderSummary(
@@ -238,12 +240,22 @@ object FileFormatting {
 
     fun isDxfFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "dxf"
 
-    fun isVideoFile(name: String, mimeType: String): Boolean {
+    fun isGifFile(name: String, mimeType: String = ""): Boolean {
+        return name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "gif" ||
+            mimeType.equals("image/gif", ignoreCase = true)
+    }
+
+    fun isSvgFile(name: String, mimeType: String = ""): Boolean {
+        return name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "svg" ||
+            mimeType.equals("image/svg+xml", ignoreCase = true)
+    }
+
+    fun isVideoFile(name: String, mimeType: String = ""): Boolean {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return mimeType.startsWith("video/") || ext in setOf("mp4", "mov", "mkv", "webm", "avi", "m4v")
     }
 
-    fun isAudioFile(name: String, mimeType: String): Boolean {
+    fun isAudioFile(name: String, mimeType: String = ""): Boolean {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return mimeType.startsWith("audio/") || ext in setOf("mp3", "m4a", "wav", "flac", "ogg", "aac")
     }

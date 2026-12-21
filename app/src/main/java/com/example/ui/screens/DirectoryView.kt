@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -133,21 +134,22 @@ fun DirectoryView(
     val hasHistoryStrip = quickHistoryPills.isNotEmpty()
     val treeStartIndex = (if (hasShortcutsOrBanner) 1 else 0) + (if (hasHistoryStrip) 1 else 0) + 1 // +1 for tree_header
 
-    // Auto-scroll right to the current active folder once per locate signal (won't yank when expanding other folders)
+    // Auto-scroll right to the current active folder once the refreshed tree contains it
     var lastLocatedSignal by remember { mutableIntStateOf(-1) }
     LaunchedEffect(locateCurrentSignal, treeEntries, currentFolderId) {
-        if (locateCurrentSignal == lastLocatedSignal) return@LaunchedEffect
+        if (locateCurrentSignal <= 0 || locateCurrentSignal == lastLocatedSignal) return@LaunchedEffect
         if (treeEntries.isEmpty() || currentFolderId.isBlank()) return@LaunchedEffect
-        val matchIdx = treeEntries.indexOfFirst { it.node.id == currentFolderId }
+        val matchIdx = treeEntries.indexOfFirst { it.node.id == currentFolderId && it.isCurrent }
         if (matchIdx >= 0) {
-            lastLocatedSignal = locateCurrentSignal
+            withFrameNanos { }
             val targetLazyIndex = treeStartIndex + matchIdx
             val topContextOffsetPx = with(density) { -110.dp.roundToPx() }
             listState.animateScrollToItem(targetLazyIndex, topContextOffsetPx)
+            lastLocatedSignal = locateCurrentSignal
         }
     }
 
-    // Double-tap on bottom "目录" dock tab smoothly returns to top
+    // Re-tapping the already-active bottom "目录" dock tab smoothly returns to top
     LaunchedEffect(scrollToTopSignal) {
         if (scrollToTopSignal > 0) {
             listState.animateScrollToItem(0)
@@ -213,8 +215,20 @@ fun DirectoryView(
                 } else {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        item(key = "sc_prefix_label") {
+                            Text(
+                                text = "直达",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = folioColors.inkMuted,
+                                modifier = Modifier.padding(end = 2.dp)
+                            )
+                        }
                         items(deviceShortcuts, key = { "sc_${it.id}" }) { shortcut ->
                             val isActive = shortcut.id == currentFolderId
                             Surface(
@@ -266,6 +280,17 @@ fun DirectoryView(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    item(key = "hist_prefix_label") {
+                        Text(
+                            text = "最近",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = folioColors.inkMuted,
+                            modifier = Modifier.padding(end = 2.dp)
+                        )
+                    }
                     items(quickHistoryPills, key = { (node, _) -> "hist_${node.id}" }) { (node, isPinned) ->
                         val isActive = node.id == currentFolderId
                         Surface(
@@ -330,7 +355,7 @@ fun DirectoryView(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "双击底部「目录」回顶",
+                        text = "再点「目录」回顶",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         color = folioColors.inkMuted
                     )

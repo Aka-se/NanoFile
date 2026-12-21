@@ -415,19 +415,118 @@ fun FileThumbnailContent(
     val context = LocalContext.current
     when (file.category) {
         FileCategory.IMAGE -> {
-            val request = remember(file.id, compact) {
-                ImageRequest.Builder(context)
-                    .data(file.localPath?.let { File(it) } ?: file.contentUri)
-                    .size(if (compact) 160 else 360)
-                    .crossfade(false)
-                    .build()
+            val isGif = FileFormatting.isGifFile(file.name, file.mimeType)
+            val isSvg = FileFormatting.isSvgFile(file.name, file.mimeType)
+            if (isSvg) {
+                Box(
+                    modifier = modifier.background(Color(0xFFF3ECFF)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "SVG",
+                        fontSize = if (compact) 11.sp else 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF7B42D6)
+                    )
+                }
+            } else if (isGif) {
+                var gifBmp by remember(file.id, compact) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(file.id, compact) {
+                    gifBmp = ThumbnailCache.loadImageFrameBitmap(
+                        context = context,
+                        localPath = file.localPath,
+                        contentUri = file.contentUri,
+                        targetWidthPx = if (compact) 160 else 360
+                    )
+                }
+                Box(modifier = modifier.background(FolioImageSoft)) {
+                    if (gifBmp != null) {
+                        Image(
+                            bitmap = gifBmp!!.asImageBitmap(),
+                            contentDescription = file.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "GIF",
+                                fontSize = if (compact) 11.sp else 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = FolioImageTint
+                            )
+                        }
+                    }
+                    if (!compact) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xB8141820))
+                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        ) {
+                            Text(
+                                text = "GIF",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            } else {
+                var coilFailed by remember(file.id, compact) { mutableStateOf(false) }
+                var fallbackBmp by remember(file.id, compact) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(file.id, compact, coilFailed) {
+                    if (coilFailed) {
+                        fallbackBmp = ThumbnailCache.loadImageFrameBitmap(
+                            context = context,
+                            localPath = file.localPath,
+                            contentUri = file.contentUri,
+                            targetWidthPx = if (compact) 160 else 360
+                        )
+                    }
+                }
+                if (!coilFailed) {
+                    val request = remember(file.id, compact) {
+                        ImageRequest.Builder(context)
+                            .data(file.localPath?.let { File(it) } ?: file.contentUri)
+                            .size(if (compact) 160 else 360)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Crop,
+                        onError = { coilFailed = true },
+                        modifier = modifier
+                    )
+                } else if (fallbackBmp != null) {
+                    Image(
+                        bitmap = fallbackBmp!!.asImageBitmap(),
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = modifier
+                    )
+                } else {
+                    Box(
+                        modifier = modifier.background(FolioImageSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = file.extension.uppercase().ifBlank { "IMG" },
+                            fontSize = if (compact) 10.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FolioImageTint
+                        )
+                    }
+                }
             }
-            AsyncImage(
-                model = request,
-                contentDescription = file.name,
-                contentScale = ContentScale.Crop,
-                modifier = modifier
-            )
         }
         FileCategory.PDF -> {
             var pageBitmap by remember(file.id) { mutableStateOf<Bitmap?>(null) }
@@ -734,16 +833,62 @@ fun FileThumbnailContent(
         }
         FileCategory.MEDIA -> {
             val isVideo = FileFormatting.isVideoFile(file.name, file.mimeType)
-            Box(
-                modifier = modifier.background(Color(0xFFF1EFFE)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isVideo) Icons.Rounded.PlayCircleOutline else Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = Color(0xFF5D50D6),
-                    modifier = Modifier.size(if (compact) 23.dp else 34.dp)
-                )
+            if (isVideo) {
+                var videoBmp by remember(file.id, compact) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(file.id, compact) {
+                    videoBmp = ThumbnailCache.loadVideoThumbnailBitmap(
+                        context = context,
+                        localPath = file.localPath,
+                        contentUri = file.contentUri,
+                        targetWidthPx = if (compact) 160 else 360
+                    )
+                }
+                Box(
+                    modifier = modifier.background(Color(0xFF1C2030)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (videoBmp != null) {
+                        Image(
+                            bitmap = videoBmp!!.asImageBitmap(),
+                            contentDescription = file.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(if (compact) 22.dp else 34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x99121622)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayCircleOutline,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(if (compact) 16.dp else 24.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayCircleOutline,
+                            contentDescription = null,
+                            tint = Color(0xFFB3BAFF),
+                            modifier = Modifier.size(if (compact) 23.dp else 34.dp)
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = modifier.background(Color(0xFFF1EFFE)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color(0xFF5D50D6),
+                        modifier = Modifier.size(if (compact) 23.dp else 34.dp)
+                    )
+                }
             }
         }
         FileCategory.ARCHIVE -> {

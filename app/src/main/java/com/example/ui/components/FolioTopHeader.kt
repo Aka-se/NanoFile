@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -364,15 +365,36 @@ fun FolioTopHeader(
             }
         }
 
-        // Compact sibling folders horizontal quick-switcher strip
-        if (siblingFolders.size > 1) {
+        // Compact sibling folders horizontal quick-switcher strip (Content mode only — Directory mode already displays all siblings in the tree below)
+        if (dockViewMode == DockViewMode.CONTENT && siblingFolders.size > 1) {
+            val siblingListState = rememberLazyListState()
+            LaunchedEffect(currentFolderId, siblingFolders) {
+                val activeIdx = siblingFolders.indexOfFirst { it.id == currentFolderId }
+                if (activeIdx >= 0) {
+                    // +1 accounts for the leading "同级" label item
+                    siblingListState.animateScrollToItem((activeIdx + 1).coerceAtLeast(0))
+                }
+            }
             LazyRow(
+                state = siblingListState,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("sibling_folder_strip")
             ) {
+                item(key = "sibling_prefix_label") {
+                    Text(
+                        text = "同级",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = folioColors.inkMuted,
+                        modifier = Modifier.padding(end = 2.dp)
+                    )
+                }
                 items(siblingFolders, key = { it.id }) { sibling ->
                     val isCurrent = sibling.id == currentFolderId
                     Surface(

@@ -415,7 +415,7 @@ fun FolioApp(
                     selectedCount = state.selectedNodeIds.size,
                     isPickerMode = state.pickerConfig.isPickerMode,
                     onSelectMode = { viewModel.setDockViewMode(it) },
-                    onDoubleTapMode = { viewModel.requestScrollToTop(it) },
+                    onReselectMode = { viewModel.requestScrollToTop(it) },
                     onToggleSearch = { viewModel.toggleSearchActive() },
                     onOpenCreate = { viewModel.setShowCreateSheet(true) },
                     onClearSelection = { viewModel.clearSelection() },

@@ -937,8 +937,8 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    suspend fun parsePresentation(node: FileNode): PptxDocument = withContext(Dispatchers.IO) {
-        OfficeAndCadParser.parsePptx(context, node.localPath, node.contentUri)
+    suspend fun parsePresentationLayout(node: FileNode): PptxLayoutDocument = withContext(Dispatchers.IO) {
+        PptxLayoutParser.parse(context, node.localPath, node.contentUri)
     }
 
     suspend fun parseWordDocument(node: FileNode): DocxDocument = withContext(Dispatchers.IO) {
@@ -954,7 +954,7 @@ class FileRepository(private val context: Context) {
     }
 
     suspend fun loadEmbeddedOfficeImage(node: FileNode, entryPath: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
-        OfficeAndCadParser.loadZipEntryBitmap(context, node.localPath, node.contentUri, entryPath)
+        ThumbnailCache.loadZipEntryBitmap(context, node.localPath, node.contentUri, entryPath, targetWidthPx = 960)
     }
 
     suspend fun loadFileDetailsMeta(node: FileNode): FileDetailsMeta = withContext(Dispatchers.IO) {
@@ -1161,7 +1161,7 @@ class FileRepository(private val context: Context) {
             totalVisible++
             if (child.isDirectory) {
                 subCount++
-                if (nestedDirs.size < 4 && name != "Android") nestedDirs.add(child)
+                if (nestedDirs.size < 6 && name != "Android") nestedDirs.add(child)
             } else {
                 val cat = FileFormatting.categorizeFile(name, FileFormatting.guessMimeType(name))
                 when (cat) {
@@ -1183,29 +1183,37 @@ class FileRepository(private val context: Context) {
         )
 
         for (f in prioritized.take(3)) {
-            val cat = FileFormatting.categorizeFile(f.name, FileFormatting.guessMimeType(f.name))
-            peekCandidates.add(
-                FolderPeekItem(
-                    id = localId(f),
-                    name = f.name,
-                    category = cat,
-                    localPath = f.absolutePath,
-                    snippet = if (cat == FileCategory.TEXT && f.length() < 32_768L) getCachedTextSnippet(f, 70) else null
-                )
-            )
+            peekCandidates.add(buildLocalPeekItem(f))
         }
 
-        // Peek 1 level deeper only if we have fewer than 3 direct peek items (bounded to 4 subdirs x 12 files)
+        // Peek up to 2 levels deeper (bounded) if we have fewer than 3 direct file peek items
         if (peekCandidates.size < 3 && nestedDirs.isNotEmpty()) {
             val deepFiles = ArrayList<File>(16)
-            for (sub in nestedDirs) {
+            val level2Dirs = ArrayList<File>(4)
+            for (sub in nestedDirs.take(4)) {
                 val subList = sub.listFiles() ?: continue
                 var taken = 0
                 for (sf in subList) {
-                    if (sf.isFile && !sf.name.startsWith(".")) {
+                    if (sf.name.startsWith(".")) continue
+                    if (sf.isFile) {
                         deepFiles.add(sf)
                         taken++
-                        if (taken >= 12) break
+                        if (taken >= 10) break
+                    } else if (sf.isDirectory && level2Dirs.size < 4 && sf.name != "Android") {
+                        level2Dirs.add(sf)
+                    }
+                }
+            }
+            if (deepFiles.size < 3 - peekCandidates.size && level2Dirs.isNotEmpty()) {
+                for (sub2 in level2Dirs) {
+                    val sub2List = sub2.listFiles() ?: continue
+                    var taken = 0
+                    for (sf in sub2List) {
+                        if (sf.isFile && !sf.name.startsWith(".")) {
+                            deepFiles.add(sf)
+                            taken++
+                            if (taken >= 6) break
+                        }
                     }
                 }
             }
@@ -1215,14 +1223,22 @@ class FileRepository(private val context: Context) {
             )
             for (f in deepFiles) {
                 if (peekCandidates.size >= 3) break
-                val cat = FileFormatting.categorizeFile(f.name, FileFormatting.guessMimeType(f.name))
+                peekCandidates.add(buildLocalPeekItem(f))
+            }
+        }
+
+        // If a parent folder mostly holds nested directories and still has < 3 peek cards,
+        // fan out crisp subfolder peek cards so the user immediately sees what directories live inside!
+        if (peekCandidates.size < 3 && nestedDirs.isNotEmpty()) {
+            for (sub in nestedDirs) {
+                if (peekCandidates.size >= 3) break
                 peekCandidates.add(
                     FolderPeekItem(
-                        id = localId(f),
-                        name = f.name,
-                        category = cat,
-                        localPath = f.absolutePath,
-                        snippet = if (cat == FileCategory.TEXT && f.length() < 32_768L) getCachedTextSnippet(f, 70) else null
+                        id = localId(sub),
+                        name = sub.name,
+                        category = FileCategory.ALL,
+                        localPath = sub.absolutePath,
+                        isSubfolder = true
                     )
                 )
             }
@@ -1240,6 +1256,114 @@ class FileRepository(private val context: Context) {
             peekItems = peekCandidates,
             categoryTag = tag
         )
+    }
+
+    private fun buildLocalPeekItem(file: File): FolderPeekItem {
+        val cat = FileFormatting.categorizeFile(file.name, FileFormatting.guessMimeType(file.name))
+        val snippet: String? = when (cat) {
+            FileCategory.TEXT -> formatCompactTextPeek(file.name, getCachedTextSnippet(file, 160))
+            FileCategory.OFFICE -> getCachedOfficeSnippet(file).take(120).ifBlank { null }
+            FileCategory.TABLE -> {
+                val rows = getCachedTablePreview(file)
+                val firstRow = rows.firstOrNull { r -> r.any { it.isNotBlank() } }
+                firstRow?.filter { it.isNotBlank() }?.take(4)?.joinToString(" · ")?.take(90)
+            }
+            FileCategory.CAD -> getCachedCadSnippet(file).take(90).ifBlank { null }
+            FileCategory.ARCHIVE -> getCachedArchiveSnippet(file).ifBlank { null }
+            FileCategory.OTHER -> readSmallPrintableSnippetIfTextLike(file)
+            else -> null
+        }
+        return FolderPeekItem(
+            id = localId(file),
+            name = file.name,
+            category = cat,
+            localPath = file.absolutePath,
+            snippet = snippet,
+            sizeBytes = file.length()
+        )
+    }
+
+    private fun formatCompactTextPeek(fileName: String, raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext == "json") {
+            val compact = trimmed
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .replace(Regex("\\s{2,}"), " ")
+                .trimStart('{', '[', ' ')
+                .trim()
+            return compact.take(110).ifBlank { trimmed.take(110) }
+        }
+        return trimmed
+            .lines()
+            .map { it.trim().replace(Regex("^#{1,6}\\s*"), "") }
+            .filter { it.isNotEmpty() }
+            .take(4)
+            .joinToString("\n")
+            .take(120)
+    }
+
+    private fun getCachedArchiveSnippet(file: File): String {
+        val key = "arc:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        snippetCache[key]?.let { return it }
+        val summary = try {
+            ZipFile(file).use { zf ->
+                var total = 0
+                val sampleNames = ArrayList<String>(3)
+                val entries = zf.entries()
+                while (entries.hasMoreElements() && total < 200) {
+                    val e = entries.nextElement()
+                    if (e.name.startsWith("__MACOSX/")) continue
+                    total++
+                    if (!e.isDirectory && sampleNames.size < 3) {
+                        val leaf = e.name.substringAfterLast('/').ifBlank { e.name }
+                        if (leaf.isNotBlank()) sampleNames.add(leaf)
+                    }
+                }
+                when {
+                    total == 0 -> ""
+                    sampleNames.isEmpty() -> "含 $total 项"
+                    else -> "${total}项 · ${sampleNames.joinToString(", ")}"
+                }
+            }
+        } catch (_: Exception) {
+            ""
+        }
+        snippetCache[key] = summary
+        return summary
+    }
+
+    private fun readSmallPrintableSnippetIfTextLike(file: File): String? {
+        if (file.length() <= 0L || file.length() > 256_000L) return null
+        val key = "other:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        snippetCache[key]?.let { return it.ifBlank { null } }
+        val result = try {
+            val bytes = ByteArray(140)
+            val count = file.inputStream().use { it.read(bytes) }
+            if (count <= 0) {
+                ""
+            } else {
+                var nonPrintable = 0
+                for (i in 0 until count) {
+                    val b = bytes[i].toInt() and 0xFF
+                    if (b == 0 || (b < 9) || (b in 14..31)) nonPrintable++
+                }
+                if (nonPrintable * 10 > count) {
+                    ""
+                } else {
+                    String(bytes, 0, count, Charsets.UTF_8)
+                        .replace(Regex("[\\r\\n\\t]+"), " ")
+                        .replace(Regex("\\s{2,}"), " ")
+                        .trim()
+                        .take(90)
+                }
+            }
+        } catch (_: Exception) {
+            ""
+        }
+        snippetCache[key] = result
+        return result.ifBlank { null }
     }
 
     private fun documentToNode(
@@ -1287,9 +1411,11 @@ class FileRepository(private val context: Context) {
         var tableCount = 0
         val files = ArrayList<DocumentFile>(16)
 
+        val subDirs = ArrayList<DocumentFile>(4)
         for (child in children.take(MAX_PEEK_SCAN_ENTRIES)) {
             if (child.isDirectory) {
                 subCount++
+                if (subDirs.size < 4) subDirs.add(child)
             } else {
                 files.add(child)
                 val cat = FileFormatting.categorizeFile(child.name ?: "", child.type ?: "")
@@ -1302,21 +1428,48 @@ class FileRepository(private val context: Context) {
             }
         }
 
-        val peekItems = files
+        val peekItems = ArrayList<FolderPeekItem>(3)
+        files
             .sortedWith(
                 compareBy<DocumentFile> { filePriority(FileFormatting.categorizeFile(it.name ?: "", it.type ?: "")) }
                     .thenByDescending { it.lastModified() }
             )
             .take(3)
-            .map { f ->
-                val cat = FileFormatting.categorizeFile(f.name ?: "", f.type ?: "")
-                FolderPeekItem(
-                    id = safId(f.uri),
-                    name = f.name ?: "文件",
-                    category = cat,
-                    contentUri = f.uri
+            .forEach { f ->
+                val fName = f.name ?: "文件"
+                val cat = FileFormatting.categorizeFile(fName, f.type ?: "")
+                val snippet = when (cat) {
+                    FileCategory.TEXT -> formatCompactTextPeek(fName, readShortSafSnippet(f.uri, 140))
+                    FileCategory.TABLE -> readShortSafTablePreview(f.uri, fName)
+                        .firstOrNull { r -> r.any { it.isNotBlank() } }
+                        ?.filter { it.isNotBlank() }?.take(3)?.joinToString(" · ")
+                    else -> null
+                }
+                peekItems.add(
+                    FolderPeekItem(
+                        id = safId(f.uri),
+                        name = fName,
+                        category = cat,
+                        contentUri = f.uri,
+                        snippet = snippet,
+                        sizeBytes = f.length()
+                    )
                 )
             }
+        if (peekItems.size < 3 && subDirs.isNotEmpty()) {
+            for (sub in subDirs) {
+                if (peekItems.size >= 3) break
+                peekItems.add(
+                    FolderPeekItem(
+                        id = safId(sub.uri),
+                        name = sub.name ?: "子目录",
+                        category = FileCategory.ALL,
+                        contentUri = sub.uri,
+                        isSubfolder = true
+                    )
+                )
+            }
+        }
 
         val tag = deriveFolderCategoryTag(dir.name ?: "", imgCount, pdfCount, tableCount, docCount, subCount)
         val summary = FolderSummary(
@@ -1359,10 +1512,14 @@ class FileRepository(private val context: Context) {
 
     private fun filePriority(cat: FileCategory): Int = when (cat) {
         FileCategory.IMAGE -> 0
-        FileCategory.PDF -> 1
-        FileCategory.TABLE -> 2
-        FileCategory.TEXT -> 3
-        else -> 4
+        FileCategory.MEDIA -> 1
+        FileCategory.PDF -> 2
+        FileCategory.OFFICE -> 3
+        FileCategory.CAD -> 4
+        FileCategory.TABLE -> 5
+        FileCategory.TEXT -> 6
+        FileCategory.ARCHIVE -> 7
+        else -> 8
     }
 
     private fun computeLocalRelativePath(canonical: String, wsCanonical: String, devCanonical: String): String {

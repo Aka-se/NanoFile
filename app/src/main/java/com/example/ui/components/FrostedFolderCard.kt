@@ -21,7 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Architecture
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +63,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.ThumbnailCache
 import com.example.model.FileCategory
+import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.FolderPeekItem
 import com.example.ui.theme.FolioPdfSoft
@@ -68,6 +74,7 @@ import com.example.ui.theme.FolioTextSoft
 import com.example.ui.theme.FolioTextTint
 import com.example.ui.theme.LocalFolioColors
 import java.io.File
+import java.util.Locale
 
 private fun buildFolderPocketPath(
     size: Size,
@@ -128,7 +135,10 @@ fun FrostedFolderCard(
     val pocketTopOffset = 36.dp
     val pocketCornerRadius = 14.dp
     val pocketTabDrop = 11.dp
-    val hasPhotoPeek = peeks.any { it.category == FileCategory.IMAGE }
+    val hasPhotoPeek = peeks.any {
+        it.category == FileCategory.IMAGE ||
+            (it.category == FileCategory.MEDIA && FileFormatting.isVideoFile(it.name))
+    }
 
     Surface(
         modifier = modifier
@@ -365,6 +375,7 @@ fun FrostedFolderCard(
 
 /**
  * Miniature real preview card peeking out from inside a frosted folder pocket.
+ * Every format renders either a real visual thumbnail/frame OR a crisp badge + readable filename + real content snippet.
  */
 @Composable
 fun PeekMiniCard(
@@ -373,6 +384,13 @@ fun PeekMiniCard(
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(9.dp)
+    val shortName = remember(item.name) {
+        if (item.isSubfolder) item.name
+        else item.name.substringBeforeLast('.').ifBlank { item.name }
+    }
+    val ext = remember(item.name) {
+        item.name.substringAfterLast('.', "").uppercase(Locale.ROOT)
+    }
 
     Surface(
         modifier = modifier
@@ -381,21 +399,165 @@ fun PeekMiniCard(
         color = Color.White,
         border = BorderStroke(1.6.dp, Color.White)
     ) {
+        if (item.isSubfolder) {
+            MiniSubfolderSheet(folderName = shortName)
+            return@Surface
+        }
+
         when (item.category) {
             FileCategory.IMAGE -> {
-                val request = remember(item.id) {
-                    ImageRequest.Builder(context)
-                        .data(item.localPath?.let { File(it) } ?: item.contentUri)
-                        .size(180)
-                        .crossfade(false)
-                        .build()
+                val isGif = FileFormatting.isGifFile(item.name)
+                val isSvg = FileFormatting.isSvgFile(item.name)
+                if (isSvg) {
+                    MiniDocSheetPlaceholder(
+                        badge = "SVG",
+                        badgeColor = Color(0xFF7B42D6),
+                        badgeBg = Color(0xFFF3ECFF),
+                        fileName = shortName,
+                        snippet = item.snippet ?: "矢量图形"
+                    )
+                } else if (isGif) {
+                    var gifBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(item.id) {
+                        gifBmp = ThumbnailCache.loadImageFrameBitmap(
+                            context = context,
+                            localPath = item.localPath,
+                            contentUri = item.contentUri,
+                            targetWidthPx = 180
+                        )
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (gifBmp != null) {
+                            Image(
+                                bitmap = gifBmp!!.asImageBitmap(),
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            MiniDocSheetPlaceholder(
+                                badge = "GIF",
+                                badgeColor = Color(0xFF0E7A78),
+                                badgeBg = Color(0xFFE9F7F6),
+                                fileName = shortName,
+                                snippet = "动图"
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(3.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xB8141820))
+                                .padding(horizontal = 3.5.dp, vertical = 0.5.dp)
+                        ) {
+                            Text(
+                                text = "GIF",
+                                fontSize = 6.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                } else {
+                    var coilFailed by remember(item.id) { mutableStateOf(false) }
+                    var fallbackBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(item.id, coilFailed) {
+                        if (coilFailed) {
+                            fallbackBmp = ThumbnailCache.loadImageFrameBitmap(
+                                context = context,
+                                localPath = item.localPath,
+                                contentUri = item.contentUri,
+                                targetWidthPx = 180
+                            )
+                        }
+                    }
+                    if (!coilFailed) {
+                        val request = remember(item.id) {
+                            ImageRequest.Builder(context)
+                                .data(item.localPath?.let { File(it) } ?: item.contentUri)
+                                .size(180)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            onError = { coilFailed = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (fallbackBmp != null) {
+                        Image(
+                            bitmap = fallbackBmp!!.asImageBitmap(),
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        MiniDocSheetPlaceholder(
+                            badge = ext.ifBlank { "IMG" }.take(4),
+                            badgeColor = Color(0xFF2E6CE6),
+                            badgeBg = Color(0xFFECF2FF),
+                            fileName = shortName,
+                            snippet = if (item.sizeBytes > 0L) FileFormatting.formatSize(item.sizeBytes) else null
+                        )
+                    }
                 }
-                AsyncImage(
-                    model = request,
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+            }
+            FileCategory.MEDIA -> {
+                val isVideo = FileFormatting.isVideoFile(item.name)
+                if (isVideo) {
+                    var videoBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(item.id) {
+                        videoBmp = ThumbnailCache.loadVideoThumbnailBitmap(
+                            context = context,
+                            localPath = item.localPath,
+                            contentUri = item.contentUri,
+                            targetWidthPx = 180
+                        )
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (videoBmp != null) {
+                            Image(
+                                bitmap = videoBmp!!.asImageBitmap(),
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(3.dp)
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xB8141820)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                        } else {
+                            MiniMediaSheet(
+                                isVideo = true,
+                                badge = ext.ifBlank { "MP4" }.take(4),
+                                fileName = shortName,
+                                sizeText = if (item.sizeBytes > 0L) FileFormatting.formatSize(item.sizeBytes) else null
+                            )
+                        }
+                    }
+                } else {
+                    MiniMediaSheet(
+                        isVideo = false,
+                        badge = ext.ifBlank { "AUDIO" }.take(4),
+                        fileName = shortName,
+                        sizeText = if (item.sizeBytes > 0L) FileFormatting.formatSize(item.sizeBytes) else null
+                    )
+                }
             }
             FileCategory.PDF -> {
                 var pdfBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
@@ -419,32 +581,58 @@ fun PeekMiniCard(
                     MiniDocSheetPlaceholder(
                         badge = "PDF",
                         badgeColor = FolioPdfTint,
-                        badgeBg = FolioPdfSoft
+                        badgeBg = FolioPdfSoft,
+                        fileName = shortName,
+                        topAccent = FolioPdfTint
                     )
                 }
             }
             FileCategory.TABLE -> {
-                val ext = item.name.substringAfterLast('.', "CSV").uppercase()
                 MiniDocSheetPlaceholder(
-                    badge = ext.take(4),
+                    badge = ext.ifBlank { "CSV" }.take(4),
                     badgeColor = FolioTableTint,
                     badgeBg = FolioTableSoft,
-                    isTable = true
+                    fileName = shortName,
+                    isTable = true,
+                    snippet = item.snippet,
+                    topAccent = FolioTableTint
                 )
             }
             FileCategory.OFFICE -> {
-                val isPpt = item.name.endsWith(".ppt", true) || item.name.endsWith(".pptx", true) || item.name.endsWith(".ppsx", true)
-                MiniDocSheetPlaceholder(
-                    badge = if (isPpt) "PPT" else "DOC",
-                    badgeColor = if (isPpt) Color(0xFFD04A2B) else Color(0xFF2358B8),
-                    badgeBg = if (isPpt) Color(0xFFFFF0EC) else Color(0xFFEDF3FF),
-                    snippet = item.snippet
-                )
+                val isPpt = FileFormatting.isPresentationFile(item.name)
+                var officeBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(item.id) {
+                    officeBmp = ThumbnailCache.loadOfficeThumbnailBitmap(
+                        context = context,
+                        localPath = item.localPath,
+                        contentUri = item.contentUri,
+                        targetWidthPx = 160
+                    )
+                }
+                if (officeBmp != null) {
+                    Image(
+                        bitmap = officeBmp!!.asImageBitmap(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val accent = if (isPpt) Color(0xFFD04A2B) else Color(0xFF2358B8)
+                    val soft = if (isPpt) Color(0xFFFFF0EC) else Color(0xFFEDF3FF)
+                    MiniDocSheetPlaceholder(
+                        badge = if (isPpt) "PPT" else "DOC",
+                        badgeColor = accent,
+                        badgeBg = soft,
+                        fileName = shortName,
+                        snippet = item.snippet,
+                        topAccent = accent
+                    )
+                }
             }
             FileCategory.CAD -> {
                 var dwgBmp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
                 LaunchedEffect(item.id) {
-                    if (item.name.endsWith(".dwg", true)) {
+                    if (FileFormatting.isDwgFile(item.name)) {
                         dwgBmp = ThumbnailCache.loadDwgThumbnailBitmap(
                             context = context,
                             localPath = item.localPath,
@@ -461,22 +649,180 @@ fun PeekMiniCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    MiniDocSheetPlaceholder(
-                        badge = item.name.substringAfterLast('.', "CAD").uppercase().take(3),
-                        badgeColor = Color(0xFF0E7A78),
-                        badgeBg = Color(0xFFE9F7F6)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF15202B))
+                            .padding(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.5.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Architecture,
+                                contentDescription = null,
+                                tint = Color(0xFF5CE1D8),
+                                modifier = Modifier.size(9.dp)
+                            )
+                            Text(
+                                text = ext.ifBlank { "CAD" }.take(3),
+                                fontSize = 6.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF5CE1D8)
+                            )
+                        }
+                        Text(
+                            text = shortName,
+                            fontSize = 6.8.sp,
+                            lineHeight = 8.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!item.snippet.isNullOrBlank()) {
+                            Text(
+                                text = item.snippet,
+                                fontSize = 5.8.sp,
+                                lineHeight = 7.2.sp,
+                                color = Color(0xFFA7C4D6),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
-            else -> {
-                val ext = item.name.substringAfterLast('.', "TXT").uppercase().take(4)
+            FileCategory.ARCHIVE -> {
                 MiniDocSheetPlaceholder(
-                    badge = ext,
-                    badgeColor = FolioTextTint,
-                    badgeBg = FolioTextSoft,
-                    snippet = item.snippet
+                    badge = ext.ifBlank { "ZIP" }.take(4),
+                    badgeColor = Color(0xFFB56E18),
+                    badgeBg = Color(0xFFFFF3E0),
+                    fileName = shortName,
+                    snippet = item.snippet ?: if (item.sizeBytes > 0L) FileFormatting.formatSize(item.sizeBytes) else null,
+                    topAccent = Color(0xFFD98B26),
+                    isArchive = true
                 )
             }
+            FileCategory.TEXT -> {
+                val (badgeFg, badgeBg, accent) = when (ext) {
+                    "JSON" -> Triple(Color(0xFF4F46E5), Color(0xFFEEF0FF), Color(0xFF6366F1))
+                    "MD", "MARKDOWN" -> Triple(Color(0xFF1D4ED8), Color(0xFFEBF2FF), Color(0xFF2563EB))
+                    "XML", "YAML", "YML", "HTML", "CSS", "JS", "TS", "PY", "KT", "JAVA", "SQL" ->
+                        Triple(Color(0xFF7C3AED), Color(0xFFF3EEFF), Color(0xFF8B5CF6))
+                    else -> Triple(FolioTextTint, FolioTextSoft, FolioTextTint)
+                }
+                MiniDocSheetPlaceholder(
+                    badge = ext.ifBlank { "TXT" }.take(4),
+                    badgeColor = badgeFg,
+                    badgeBg = badgeBg,
+                    fileName = shortName,
+                    snippet = item.snippet,
+                    topAccent = accent
+                )
+            }
+            else -> {
+                val label = ext.ifBlank { "FILE" }.take(4)
+                MiniDocSheetPlaceholder(
+                    badge = label,
+                    badgeColor = Color(0xFF4B5565),
+                    badgeBg = Color(0xFFEEF1F6),
+                    fileName = shortName,
+                    snippet = item.snippet ?: if (item.sizeBytes > 0L) FileFormatting.formatSize(item.sizeBytes) else null,
+                    topAccent = Color(0xFF8C97A8)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniSubfolderSheet(folderName: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFFF6F8FC))
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Folder,
+                contentDescription = null,
+                tint = Color(0xFF4F74D6),
+                modifier = Modifier.size(10.dp)
+            )
+            Text(
+                text = "子目录",
+                fontSize = 6.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF4F74D6)
+            )
+        }
+        Text(
+            text = folderName,
+            fontSize = 7.sp,
+            lineHeight = 8.8.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFF1F2633),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MiniMediaSheet(
+    isVideo: Boolean,
+    badge: String,
+    fileName: String,
+    sizeText: String?
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isVideo) Color(0xFF1E2235) else Color(0xFFF6F3FF))
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.5.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = if (isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = if (isVideo) Color(0xFFA7B4FF) else Color(0xFF6B4FE0),
+                modifier = Modifier.size(10.dp)
+            )
+            Text(
+                text = badge,
+                fontSize = 6.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isVideo) Color(0xFFA7B4FF) else Color(0xFF6B4FE0)
+            )
+        }
+        Text(
+            text = fileName,
+            fontSize = 6.8.sp,
+            lineHeight = 8.2.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isVideo) Color.White else Color(0xFF231F36),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!sizeText.isNullOrBlank()) {
+            Text(
+                text = sizeText,
+                fontSize = 5.8.sp,
+                color = if (isVideo) Color(0xFFA9B2C8) else Color(0xFF7B7494),
+                maxLines = 1
+            )
         }
     }
 }
@@ -486,66 +832,108 @@ private fun MiniDocSheetPlaceholder(
     badge: String,
     badgeColor: Color,
     badgeBg: Color,
+    fileName: String = "",
     isTable: Boolean = false,
-    snippet: String? = null
+    isArchive: Boolean = false,
+    snippet: String? = null,
+    topAccent: Color? = null
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.White)
-            .padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(3.dp))
-                .background(badgeBg)
-                .padding(horizontal = 4.dp, vertical = 1.dp)
-        ) {
-            Text(
-                text = badge,
-                fontSize = 7.sp,
-                fontWeight = FontWeight.Bold,
-                color = badgeColor
+        if (topAccent != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(topAccent.copy(alpha = 0.82f))
             )
         }
-        if (isTable) {
-            repeat(5) { r ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(if (r == 0) 5.dp else 4.dp)
-                                .clip(RoundedCornerShape(1.5.dp))
-                                .background(
-                                    if (r == 0) FolioTableTint.copy(alpha = 0.28f)
-                                    else Color(0xFFDCE2EB)
-                                )
-                        )
-                    }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+            ) {
+                if (isArchive) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = badgeColor,
+                        modifier = Modifier.size(9.dp)
+                    )
                 }
-            }
-        } else if (!snippet.isNullOrBlank()) {
-            Text(
-                text = snippet.replace(Regex("^#+\\s*", RegexOption.MULTILINE), "").trim(),
-                fontSize = 6.5.sp,
-                lineHeight = 8.5.sp,
-                color = Color(0xFF3E4756),
-                maxLines = 6,
-                overflow = TextOverflow.Clip
-            )
-        } else {
-            repeat(5) { idx ->
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(if (idx == 4) 0.65f else 0.92f)
-                        .height(3.5.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color(0xFFD8DFE9))
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 3.5.dp, vertical = 0.5.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        fontSize = 6.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor
+                    )
+                }
+            }
+
+            if (fileName.isNotBlank()) {
+                Text(
+                    text = fileName,
+                    fontSize = 6.8.sp,
+                    lineHeight = 8.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF1A202C),
+                    maxLines = if (snippet.isNullOrBlank() && !isTable) 3 else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (isTable) {
+                if (!snippet.isNullOrBlank()) {
+                    Text(
+                        text = snippet,
+                        fontSize = 5.8.sp,
+                        lineHeight = 7.sp,
+                        color = FolioTableTint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                repeat(3) { r ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(
+                                        if (r == 0) FolioTableTint.copy(alpha = 0.25f)
+                                        else Color(0xFFDCE2EB)
+                                    )
+                            )
+                        }
+                    }
+                }
+            } else if (!snippet.isNullOrBlank()) {
+                Text(
+                    text = snippet.replace(Regex("^#+\\s*", RegexOption.MULTILINE), "").trim(),
+                    fontSize = 5.8.sp,
+                    lineHeight = 7.4.sp,
+                    color = Color(0xFF4A5568),
+                    maxLines = 5,
+                    overflow = TextOverflow.Clip
                 )
             }
         }

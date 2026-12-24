@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,6 +74,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.BatchRenameMode
+import com.example.model.BatchRenameSpec
 import com.example.model.ExtractMode
 import com.example.model.FileCategory
 import com.example.model.FileDetailsMeta
@@ -489,6 +496,15 @@ fun FileDetailsSheet(
                     if (meta?.tableRowCount != null) {
                         DetailRow("表格维度", "${meta.tableRowCount} 行 × ${meta.tableColumnCount ?: 0} 列")
                     }
+                    if (!meta?.apkAppName.isNullOrBlank()) {
+                        DetailRow("应用名称", meta!!.apkAppName!!)
+                    }
+                    if (!meta?.apkPackageName.isNullOrBlank()) {
+                        DetailRow("应用包名", meta!!.apkPackageName!!)
+                    }
+                    if (!meta?.apkVersionName.isNullOrBlank()) {
+                        DetailRow("版本号", meta!!.apkVersionName!!)
+                    }
                 }
             }
         }
@@ -616,6 +632,220 @@ fun RenameNodeDialog(
                 enabled = nameText.isNotBlank() && nameText.trim() != node.name
             ) {
                 Text("确认")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+fun BatchRenameDialog(
+    targets: List<FileNode>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<Pair<FileNode, String>>) -> Unit
+) {
+    val folioColors = LocalFolioColors.current
+    var mode by remember { mutableStateOf(BatchRenameMode.PREFIX_SUFFIX) }
+    var prefix by remember { mutableStateOf("") }
+    var suffix by remember { mutableStateOf("") }
+    var findText by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var baseName by remember { mutableStateOf("资料") }
+    var startIndexText by remember { mutableStateOf("1") }
+    var keepExtension by remember { mutableStateOf(true) }
+
+    val spec = BatchRenameSpec(
+        mode = mode,
+        prefix = prefix,
+        suffix = suffix,
+        findText = findText,
+        replaceText = replaceText,
+        baseName = baseName,
+        startIndex = startIndexText.toIntOrNull()?.coerceAtLeast(0) ?: 1,
+        padDigits = if (targets.size >= 100) 3 else 2,
+        keepExtension = keepExtension
+    )
+    val previewPairs = remember(targets, spec) {
+        FileFormatting.computeBatchRenamedNames(targets, spec)
+    }
+    val hasChanges = remember(previewPairs) {
+        previewPairs.any { (node, newName) -> node.name != newName }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("批量重命名 (${targets.size} 项)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    BatchRenameMode.entries.forEach { m ->
+                        val selected = m == mode
+                        Surface(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { mode = m }
+                                .testTag("batch_rename_mode_${m.name}"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.onBackground else folioColors.surfaceSubtle,
+                            border = if (selected) null else BorderStroke(0.75.dp, folioColors.hairline)
+                        ) {
+                            Text(
+                                text = m.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                when (mode) {
+                    BatchRenameMode.PREFIX_SUFFIX -> {
+                        OutlinedTextField(
+                            value = prefix,
+                            onValueChange = { prefix = it },
+                            singleLine = true,
+                            label = { Text("添加前缀（选填）") },
+                            placeholder = { Text("例如：2026_") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("batch_prefix_input")
+                        )
+                        OutlinedTextField(
+                            value = suffix,
+                            onValueChange = { suffix = it },
+                            singleLine = true,
+                            label = { Text("添加后缀（选填）") },
+                            placeholder = { Text("例如：_定稿") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("batch_suffix_input")
+                        )
+                    }
+                    BatchRenameMode.FIND_REPLACE -> {
+                        OutlinedTextField(
+                            value = findText,
+                            onValueChange = { findText = it },
+                            singleLine = true,
+                            label = { Text("查找文本") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("batch_find_input")
+                        )
+                        OutlinedTextField(
+                            value = replaceText,
+                            onValueChange = { replaceText = it },
+                            singleLine = true,
+                            label = { Text("替换为（留空即删除）") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("batch_replace_input")
+                        )
+                    }
+                    BatchRenameMode.SEQUENTIAL -> {
+                        OutlinedTextField(
+                            value = baseName,
+                            onValueChange = { baseName = it },
+                            singleLine = true,
+                            label = { Text("统一前缀名称") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("batch_base_input")
+                        )
+                        OutlinedTextField(
+                            value = startIndexText,
+                            onValueChange = { startIndexText = it.filter(Char::isDigit).take(4) },
+                            singleLine = true,
+                            label = { Text("起始序号") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { keepExtension = !keepExtension },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = keepExtension, onCheckedChange = { keepExtension = it })
+                    Text(
+                        text = "保留原文件扩展名",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // Live before -> after preview list
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = folioColors.surfaceSubtle,
+                    border = BorderStroke(0.75.dp, folioColors.hairline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 150.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        items(previewPairs.take(30), key = { it.first.id }) { (node, newName) ->
+                            val changed = node.name != newName
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = node.name,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = folioColors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    tint = if (changed) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = newName,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (changed) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (changed) MaterialTheme.colorScheme.primary else folioColors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(previewPairs) },
+                enabled = hasChanges,
+                modifier = Modifier.testTag("batch_rename_confirm")
+            ) {
+                Text("应用重命名")
             }
         },
         dismissButton = {

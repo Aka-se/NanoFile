@@ -22,6 +22,7 @@ import com.example.model.MountedFolder
 import com.example.model.NavDirection
 import com.example.model.PickerConfig
 import com.example.model.QuickFilter
+import com.example.model.RecentTimeWindow
 import com.example.model.SearchScope
 import com.example.model.SortOption
 import com.example.model.StorageAnalysisResult
@@ -81,6 +82,7 @@ data class FolioUiState(
     val detailsTargetNode: FileNode? = null,
     val detailsMeta: FileDetailsMeta? = null,
     val renameTargetNode: FileNode? = null,
+    val batchRenameTargets: List<FileNode> = emptyList(),
     val deleteTargetNodes: List<FileNode> = emptyList(),
     val transferTargetNodes: List<FileNode> = emptyList(),
     val transferIsMove: Boolean = true,
@@ -96,6 +98,10 @@ data class FolioUiState(
     val storageAnalysis: StorageAnalysisResult? = null,
     val isAnalyzingStorage: Boolean = false,
     val showStorageAnalyzer: Boolean = false,
+    val recentDiscoveredFiles: List<FileNode> = emptyList(),
+    val recentFilesWindow: RecentTimeWindow = RecentTimeWindow.TODAY,
+    val isScanningRecentFiles: Boolean = false,
+    val showRecentFilesSheet: Boolean = false,
     val showCreateSheet: Boolean = false,
     val showCreateFolderDialog: Boolean = false,
     val showCreateNoteDialog: Boolean = false,
@@ -121,6 +127,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshJob: Job? = null
     private var enrichJob: Job? = null
     private var treeJob: Job? = null
+    private var recentScanJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -595,6 +602,20 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedNodeIds = emptySet()) }
     }
 
+    fun selectAllVisible() {
+        _uiState.update { state ->
+            val pool = if (state.files.isNotEmpty()) state.files else state.subfolders
+            state.copy(selectedNodeIds = pool.map { it.id }.toSet())
+        }
+    }
+
+    fun invertSelection() {
+        _uiState.update { state ->
+            val poolIds = (if (state.files.isNotEmpty()) state.files else state.subfolders).map { it.id }.toSet()
+            state.copy(selectedNodeIds = poolIds - state.selectedNodeIds)
+        }
+    }
+
     suspend fun listSubfoldersForBreadcrumb(folderId: String): List<FileNode> {
         return repository.listSubfoldersOf(folderId, _uiState.value.mountedFolders, _uiState.value.showHiddenFiles)
     }
@@ -844,6 +865,53 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openBatchRenameDialog(nodes: List<FileNode>) {
+        if (nodes.isEmpty()) return
+        _uiState.update { it.copy(batchRenameTargets = nodes) }
+    }
+
+    fun closeBatchRenameDialog() {
+        _uiState.update { it.copy(batchRenameTargets = emptyList()) }
+    }
+
+    fun confirmBatchRename(renamePairs: List<Pair<FileNode, String>>) {
+        val changes = renamePairs.filter { (node, newName) -> newName.isNotBlank() && node.name != newName }
+        _uiState.update { it.copy(batchRenameTargets = emptyList()) }
+        if (changes.isEmpty()) return
+        viewModelScope.launch {
+            val mounted = _uiState.value.mountedFolders
+            var renamedCount = 0
+            // Two-pass staging when a target name collides with another source in the same batch
+            val sourceNames = changes.map { it.first.name }.toSet()
+            val stagedNodes = ArrayList<Pair<FileNode, String>>(changes.size)
+            val stamp = System.currentTimeMillis()
+            for ((idx, pair) in changes.withIndex()) {
+                val (node, targetName) = pair
+                if (targetName in sourceNames && node.localPath != null) {
+                    val tempName = ".folio_br_${stamp}_${idx}_${node.name}"
+                    val stageRes = repository.renameNode(node, tempName, mounted)
+                    if (stageRes.isSuccess) {
+                        stagedNodes.add(stageRes.getOrThrow() to targetName)
+                    }
+                } else {
+                    stagedNodes.add(node to targetName)
+                }
+            }
+            for ((node, targetName) in stagedNodes) {
+                val res = repository.renameNode(node, targetName, mounted)
+                if (res.isSuccess) renamedCount++
+            }
+            _uiState.update { it.copy(selectedNodeIds = emptySet()) }
+            if (renamedCount > 0) {
+                ThumbnailCache.evictAll()
+                showMessage("已批量重命名 $renamedCount 个项目")
+                refreshCurrentLocation()
+            } else {
+                showMessage("批量重命名失败，可能存在同名文件冲突")
+            }
+        }
+    }
+
     fun openDeleteConfirmation(nodes: List<FileNode>) {
         if (nodes.isEmpty()) return
         _uiState.update { it.copy(deleteTargetNodes = nodes) }
@@ -999,6 +1067,53 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openRecentFilesSheet() {
+        _uiState.update { it.copy(showRecentFilesSheet = true) }
+        scanRecentFiles()
+    }
+
+    fun closeRecentFilesSheet() {
+        _uiState.update { it.copy(showRecentFilesSheet = false) }
+    }
+
+    fun setRecentFilesWindow(window: RecentTimeWindow) {
+        if (_uiState.value.recentFilesWindow == window && _uiState.value.recentDiscoveredFiles.isNotEmpty()) {
+            return
+        }
+        _uiState.update { it.copy(recentFilesWindow = window) }
+        scanRecentFiles(window)
+    }
+
+    fun scanRecentFiles(window: RecentTimeWindow = _uiState.value.recentFilesWindow) {
+        recentScanJob?.cancel()
+        _uiState.update { it.copy(isScanningRecentFiles = true) }
+        recentScanJob = viewModelScope.launch {
+            val results = repository.scanRecentFiles(
+                window = window,
+                mountedFolders = _uiState.value.mountedFolders
+            )
+            _uiState.update { state ->
+                if (state.recentFilesWindow == window) {
+                    state.copy(
+                        recentDiscoveredFiles = results,
+                        isScanningRecentFiles = false
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun locateFileFolder(node: FileNode) {
+        val parentId = node.parentId
+        _uiState.update { it.copy(showRecentFilesSheet = false) }
+        if (!parentId.isNullOrBlank()) {
+            navigateToFolder(parentId, switchToContent = true)
+            showMessage("已定位到「${node.name}」所在目录")
+        }
+    }
+
     fun trashNodeFromAnalyzer(node: FileNode) {
         viewModelScope.launch {
             val res = repository.moveNodeToTrash(node, _uiState.value.mountedFolders)
@@ -1025,6 +1140,35 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 refreshCurrentLocation()
             } else {
                 showMessage(res.exceptionOrNull()?.message ?: "移除失败")
+            }
+        }
+    }
+
+    fun openFolderFromAnalyzer(folder: FileNode) {
+        _uiState.update { it.copy(showStorageAnalyzer = false) }
+        navigateToFolder(folder.id, switchToContent = true)
+    }
+
+    fun cleanEmptyFoldersFromAnalyzer(folders: List<FileNode>) {
+        if (folders.isEmpty()) return
+        viewModelScope.launch {
+            val removed = repository.cleanEmptyFolders(folders)
+            if (removed > 0) {
+                val removedIds = folders.map { it.id }.toSet()
+                _uiState.update { state ->
+                    val prev = state.storageAnalysis
+                    val patched = prev?.copy(
+                        emptyFolders = prev.emptyFolders.filterNot { it.id in removedIds }
+                    )
+                    state.copy(
+                        storageAnalysis = patched,
+                        storageUsage = repository.getStorageUsageSummary()
+                    )
+                }
+                showMessage("已清理 $removed 个空文件夹")
+                refreshCurrentLocation()
+            } else {
+                showMessage("未发现可清理的空文件夹")
             }
         }
     }
@@ -1307,6 +1451,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         var imgCount = 0
         var pdfCount = 0
         var officeCount = 0
+        var webCount = 0
+        var ebookCount = 0
         var txtCount = 0
         var tblCount = 0
         var cadCount = 0
@@ -1325,6 +1471,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     FileCategory.IMAGE -> imgCount++
                     FileCategory.PDF -> pdfCount++
                     FileCategory.OFFICE -> officeCount++
+                    FileCategory.WEB -> webCount++
+                    FileCategory.EBOOK -> ebookCount++
                     FileCategory.TEXT -> txtCount++
                     FileCategory.TABLE -> tblCount++
                     FileCategory.CAD -> cadCount++
@@ -1340,6 +1488,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             FileCategory.IMAGE to imgCount,
             FileCategory.PDF to pdfCount,
             FileCategory.OFFICE to officeCount,
+            FileCategory.WEB to webCount,
+            FileCategory.EBOOK to ebookCount,
             FileCategory.TEXT to txtCount,
             FileCategory.TABLE to tblCount,
             FileCategory.CAD to cadCount,

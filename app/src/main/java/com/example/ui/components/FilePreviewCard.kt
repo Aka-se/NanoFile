@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Architecture
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -806,6 +809,65 @@ fun FileThumbnailContent(
                 }
             }
         }
+        FileCategory.WEB -> {
+            val webTint = Color(0xFF0E7A78)
+            val webSoft = Color(0xFFE7F6F5)
+            val snippet = file.textPreviewSnippet
+            val lines = remember(snippet, compact) {
+                snippet?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(if (compact) 3 else 4).orEmpty()
+            }
+            if (lines.isNotEmpty()) {
+                Box(
+                    modifier = modifier
+                        .background(webSoft)
+                        .padding(if (compact) 4.dp else 8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = RoundedCornerShape(if (compact) 5.dp else 8.dp),
+                        color = Color.White,
+                        border = BorderStroke(0.5.dp, webTint.copy(alpha = 0.24f))
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (compact) 3.dp else 6.dp)
+                                    .background(webTint.copy(alpha = 0.85f))
+                            )
+                            Column(
+                                modifier = Modifier.padding(if (compact) 4.dp else 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (compact) 1.5.dp else 3.dp)
+                            ) {
+                                lines.forEachIndexed { idx, line ->
+                                    Text(
+                                        text = line,
+                                        fontSize = if (compact) (if (idx == 0) 6.5.sp else 5.5.sp) else (if (idx == 0) 9.5.sp else 8.sp),
+                                        lineHeight = if (compact) 7.5.sp else 11.5.sp,
+                                        fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (idx == 0) Color(0xFF14171F) else Color(0xFF47505E),
+                                        maxLines = if (idx == 0) 1 else 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = modifier.background(webSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = webTint,
+                        modifier = Modifier.size(if (compact) 22.dp else 32.dp)
+                    )
+                }
+            }
+        }
         FileCategory.TEXT -> {
             val snippet = file.textPreviewSnippet
             if (!snippet.isNullOrBlank()) {
@@ -920,15 +982,46 @@ fun FileThumbnailContent(
                 }
             }
         }
-        FileCategory.ARCHIVE -> {
+        FileCategory.EBOOK -> {
             Box(
-                modifier = modifier.background(Color(0xFFFFF5E8)),
+                modifier = modifier
+                    .background(Color(0xFFFFF6EA))
+                    .padding(if (compact) 4.dp else 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MenuBook,
+                        contentDescription = null,
+                        tint = Color(0xFF9A5B13),
+                        modifier = Modifier.size(if (compact) 22.dp else 34.dp)
+                    )
+                    if (!compact) {
+                        Text(
+                            text = file.name.substringBeforeLast('.').ifBlank { "EPUB" },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF6B3E0B),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        FileCategory.ARCHIVE -> {
+            val isApk = FileFormatting.isApkFile(file.name, file.mimeType)
+            Box(
+                modifier = modifier.background(if (isApk) Color(0xFFEBF7EE) else Color(0xFFFFF5E8)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.FolderZip,
+                    imageVector = if (isApk) Icons.Rounded.Android else Icons.Rounded.FolderZip,
                     contentDescription = null,
-                    tint = Color(0xFFB56E18),
+                    tint = if (isApk) Color(0xFF1F7A46) else Color(0xFFB56E18),
                     modifier = Modifier.size(if (compact) 22.dp else 32.dp)
                 )
             }
@@ -951,7 +1044,7 @@ fun FileThumbnailContent(
 
 private fun buildCompactInlineExcerpt(file: FileNode): String? {
     return when (file.category) {
-        FileCategory.TEXT, FileCategory.OFFICE, FileCategory.CAD -> {
+        FileCategory.TEXT, FileCategory.OFFICE, FileCategory.CAD, FileCategory.WEB -> {
             val raw = file.textPreviewSnippet?.trim() ?: return null
             if (raw.isEmpty()) return null
             raw.lines()
@@ -988,9 +1081,17 @@ fun categoryBadgeStyle(file: FileNode): Triple<String, Color, Color> {
         }
         FileCategory.TABLE -> Triple(ext, FolioTableTint, FolioTableSoft)
         FileCategory.CAD -> Triple(ext, Color(0xFF0E7A78), Color(0xFFE9F7F6))
+        FileCategory.WEB -> Triple(ext, Color(0xFF0E7A78), Color(0xFFE7F6F5))
+        FileCategory.EBOOK -> Triple("EPUB", Color(0xFF9A5B13), Color(0xFFFFF4E5))
         FileCategory.TEXT -> Triple(ext, FolioTextTint, FolioTextSoft)
         FileCategory.MEDIA -> Triple(ext, Color(0xFF5D50D6), Color(0xFFF1EFFE))
-        FileCategory.ARCHIVE -> Triple(ext, Color(0xFFB56E18), Color(0xFFFFF5E8))
+        FileCategory.ARCHIVE -> {
+            if (FileFormatting.isApkFile(file.name, file.mimeType)) {
+                Triple("APK", Color(0xFF1F7A46), Color(0xFFEBF7EE))
+            } else {
+                Triple(ext, Color(0xFFB56E18), Color(0xFFFFF5E8))
+            }
+        }
         else -> Triple(ext, Color(0xFF5D6472), Color(0xFFF0F2F5))
     }
 }

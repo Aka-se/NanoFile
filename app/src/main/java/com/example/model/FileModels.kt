@@ -23,6 +23,8 @@ enum class FileCategory(val label: String) {
     IMAGE("图片"),
     PDF("PDF"),
     OFFICE("办公"),
+    WEB("网页"),
+    EBOOK("电子书"),
     TEXT("文档"),
     TABLE("表格"),
     CAD("图纸"),
@@ -35,6 +37,13 @@ enum class QuickFilter(val label: String) {
     NONE("不限"),
     RECENT_7D("近7天"),
     LARGE_10MB("大文件")
+}
+
+enum class RecentTimeWindow(val label: String, val durationMs: Long) {
+    HOUR_1("1小时内", 60L * 60L * 1000L),
+    TODAY("24小时内", 24L * 60L * 60L * 1000L),
+    DAYS_3("近3天", 3L * 24L * 60L * 60L * 1000L),
+    DAYS_7("近7天", 7L * 24L * 60L * 60L * 1000L)
 }
 
 data class ZipEntryInfo(
@@ -85,11 +94,37 @@ data class DuplicateGroup(
     val files: List<FileNode>
 )
 
+data class FolderSpaceStat(
+    val node: FileNode,
+    val totalBytes: Long,
+    val fileCount: Int
+)
+
+enum class BatchRenameMode(val label: String) {
+    PREFIX_SUFFIX("加前后缀"),
+    FIND_REPLACE("查找替换"),
+    SEQUENTIAL("序号重命名")
+}
+
+data class BatchRenameSpec(
+    val mode: BatchRenameMode = BatchRenameMode.PREFIX_SUFFIX,
+    val prefix: String = "",
+    val suffix: String = "",
+    val findText: String = "",
+    val replaceText: String = "",
+    val baseName: String = "文件",
+    val startIndex: Int = 1,
+    val padDigits: Int = 2,
+    val keepExtension: Boolean = true
+)
+
 data class StorageAnalysisResult(
     val largeFiles: List<FileNode> = emptyList(),
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val apkFiles: List<FileNode> = emptyList(),
     val recentDownloads: List<FileNode> = emptyList(),
+    val folderRanking: List<FolderSpaceStat> = emptyList(),
+    val emptyFolders: List<FileNode> = emptyList(),
     val scannedFilesCount: Int = 0
 )
 
@@ -212,7 +247,10 @@ data class FileDetailsMeta(
     val pdfPageCount: Int? = null,
     val textLineCount: Int? = null,
     val tableRowCount: Int? = null,
-    val tableColumnCount: Int? = null
+    val tableColumnCount: Int? = null,
+    val apkAppName: String? = null,
+    val apkPackageName: String? = null,
+    val apkVersionName: String? = null
 )
 
 object FileFormatting {
@@ -238,6 +276,21 @@ object FileFormatting {
         return dateFullFormat.format(Date(timestamp))
     }
 
+    fun formatRelativeTime(timestamp: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (timestamp <= 0L) return "未知时间"
+        val diff = (nowMs - timestamp).coerceAtLeast(0L)
+        val minutes = diff / (60L * 1000L)
+        val hours = diff / (60L * 60L * 1000L)
+        val days = diff / (24L * 60L * 60L * 1000L)
+        return when {
+            minutes < 1L -> "刚刚"
+            minutes < 60L -> "${minutes}分钟前"
+            hours < 24L -> "${hours}小时前"
+            days < 7L -> "${days}天前"
+            else -> formatShortDate(timestamp)
+        }
+    }
+
     fun categorizeFile(name: String, mimeType: String): FileCategory {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return when {
@@ -249,6 +302,12 @@ object FileFormatting {
                 mimeType.contains("presentation") || mimeType.contains("powerpoint") ||
                 mimeType.contains("wordprocessingml") || mimeType == "application/msword" ->
                 FileCategory.OFFICE
+            ext in setOf("html", "htm", "xhtml", "mhtml", "mht") ||
+                mimeType.equals("text/html", ignoreCase = true) ||
+                mimeType.equals("application/xhtml+xml", ignoreCase = true) ->
+                FileCategory.WEB
+            ext == "epub" || mimeType.equals("application/epub+zip", ignoreCase = true) ->
+                FileCategory.EBOOK
             ext in setOf("csv", "tsv", "xlsx", "xls", "ods") ||
                 mimeType.contains("csv") || mimeType.contains("spreadsheet") || mimeType.contains("excel") ->
                 FileCategory.TABLE
@@ -266,15 +325,78 @@ object FileFormatting {
                     "application/x-rar-compressed",
                     "application/x-tar",
                     "application/gzip",
-                    "application/x-gzip"
+                    "application/x-gzip",
+                    "application/vnd.android.package-archive"
                 ) ->
                 FileCategory.ARCHIVE
             mimeType.startsWith("text/") || ext in setOf(
                 "txt", "md", "markdown", "json", "xml", "log", "yaml", "yml",
-                "kt", "java", "py", "js", "ts", "tsx", "jsx", "html", "htm", "css", "sh", "sql", "ini", "conf", "toml", "properties"
+                "kt", "java", "py", "js", "ts", "tsx", "jsx", "css", "sh", "sql", "ini", "conf", "toml", "properties"
             ) ->
                 FileCategory.TEXT
             else -> FileCategory.OTHER
+        }
+    }
+
+    fun isHtmlFile(name: String, mimeType: String = ""): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in setOf("html", "htm", "xhtml", "mhtml", "mht") ||
+            mimeType.equals("text/html", ignoreCase = true) ||
+            mimeType.equals("application/xhtml+xml", ignoreCase = true)
+    }
+
+    fun isEpubFile(name: String, mimeType: String = ""): Boolean {
+        return name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "epub" ||
+            mimeType.equals("application/epub+zip", ignoreCase = true)
+    }
+
+    fun isApkFile(name: String, mimeType: String = ""): Boolean {
+        return name.substringAfterLast('.', "").lowercase(Locale.ROOT) == "apk" ||
+            mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+    }
+
+    fun isCodeFile(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in setOf(
+            "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "css", "scss",
+            "html", "htm", "xhtml", "xml", "json", "yaml", "yml", "toml", "sql",
+            "sh", "bash", "c", "cpp", "h", "hpp", "go", "rs", "swift", "rb", "php",
+            "ini", "conf", "properties", "gradle", "log"
+        )
+    }
+
+    fun computeBatchRenamedNames(nodes: List<FileNode>, spec: BatchRenameSpec): List<Pair<FileNode, String>> {
+        val used = HashSet<String>(nodes.size)
+        return nodes.mapIndexed { index, node ->
+            val rawName = node.name
+            val hasExt = !node.isDirectory && rawName.contains('.') && !rawName.startsWith('.')
+            val stem = if (hasExt) rawName.substringBeforeLast('.') else rawName
+            val extSuffix = if (hasExt && spec.keepExtension) ".${rawName.substringAfterLast('.')}" else ""
+
+            val candidateCore = when (spec.mode) {
+                BatchRenameMode.PREFIX_SUFFIX -> "${spec.prefix}$stem${spec.suffix}"
+                BatchRenameMode.FIND_REPLACE -> {
+                    if (spec.findText.isEmpty()) stem else stem.replace(spec.findText, spec.replaceText)
+                }
+                BatchRenameMode.SEQUENTIAL -> {
+                    val num = (spec.startIndex + index).toString().padStart(spec.padDigits.coerceIn(1, 5), '0')
+                    val base = spec.baseName.ifBlank { "文件" }
+                    "${base}_$num"
+                }
+            }
+            val safeCore = candidateCore
+                .replace(Regex("[/\\\\:*?\"<>|\\r\\n]"), "_")
+                .trim()
+                .trimStart('.')
+                .ifBlank { stem.ifBlank { "file_${index + 1}" } }
+
+            var finalName = "$safeCore$extSuffix"
+            var dup = 1
+            while (!used.add(finalName.lowercase(Locale.ROOT))) {
+                finalName = "${safeCore}_$dup$extSuffix"
+                dup++
+            }
+            node to finalName
         }
     }
 
@@ -342,7 +464,8 @@ object FileFormatting {
             "txt", "log" -> "text/plain"
             "json" -> "application/json"
             "xml" -> "application/xml"
-            "html", "htm" -> "text/html"
+            "html", "htm", "xhtml" -> "text/html"
+            "mhtml", "mht" -> "multipart/related"
             "mp4", "m4v" -> "video/mp4"
             "mov" -> "video/quicktime"
             "mkv" -> "video/x-matroska"
@@ -360,6 +483,7 @@ object FileFormatting {
             "gz", "tgz" -> "application/gzip"
             "bz2" -> "application/x-bzip2"
             "xz" -> "application/x-xz"
+            "epub" -> "application/epub+zip"
             "apk" -> "application/vnd.android.package-archive"
             else -> "application/octet-stream"
         }

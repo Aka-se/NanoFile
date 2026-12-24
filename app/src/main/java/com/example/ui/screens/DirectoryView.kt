@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
@@ -106,6 +107,7 @@ fun DirectoryView(
     onToggleExpand: (String) -> Unit,
     onToggleShowHidden: () -> Unit,
     onOpenStorageAnalyzer: () -> Unit = {},
+    onOpenRecentFiles: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onMountDeviceFolder: () -> Unit,
     onUnmountFolder: (String) -> Unit,
@@ -143,7 +145,7 @@ fun DirectoryView(
     // Calculate how many header items precede treeEntries inside the LazyColumn
     val hasShortcutsOrBanner = !hasAllFilesAccess || deviceShortcuts.isNotEmpty()
     val hasHistoryStrip = quickHistoryPills.isNotEmpty()
-    val hasUtilityStrip = storageUsage.totalBytes > 0L || trashCount > 0 || hasAllFilesAccess
+    val hasUtilityStrip = true
     val treeStartIndex = (if (hasShortcutsOrBanner) 1 else 0) +
         (if (hasHistoryStrip) 1 else 0) +
         (if (hasUtilityStrip) 1 else 0) +
@@ -434,6 +436,36 @@ fun DirectoryView(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenRecentFiles,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                        modifier = Modifier.testTag("directory_recent_files_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "新文件检索",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "新文件",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
                         }
                     }
 

@@ -150,6 +150,7 @@ fun ContentView(
     onDragSelectFile: (String) -> Boolean,
     onFileMoreClick: (FileNode) -> Unit,
     onOpenCreateSheet: () -> Unit,
+    onOpenRecentFiles: () -> Unit = {},
     onScrolledChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -455,6 +456,12 @@ fun ContentView(
                         if ((countsByCategory[FileCategory.OFFICE] ?: 0) > 0 || categoryFilter == FileCategory.OFFICE) {
                             add(FileCategory.OFFICE)
                         }
+                        if ((countsByCategory[FileCategory.WEB] ?: 0) > 0 || categoryFilter == FileCategory.WEB) {
+                            add(FileCategory.WEB)
+                        }
+                        if ((countsByCategory[FileCategory.EBOOK] ?: 0) > 0 || categoryFilter == FileCategory.EBOOK) {
+                            add(FileCategory.EBOOK)
+                        }
                         add(FileCategory.TEXT)
                         add(FileCategory.TABLE)
                         if ((countsByCategory[FileCategory.CAD] ?: 0) > 0 || categoryFilter == FileCategory.CAD) {
@@ -678,6 +685,40 @@ fun ContentView(
                                         onToggleShowHidden()
                                         sortMenuExpanded = false
                                     }
+                                )
+                            }
+                        }
+
+                        // 1-tap global newly appeared files finder pill
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenRecentFiles()
+                                }
+                                .testTag("content_recent_files_button"),
+                            shape = RoundedCornerShape(9.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "新文件检索",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "新文件",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }

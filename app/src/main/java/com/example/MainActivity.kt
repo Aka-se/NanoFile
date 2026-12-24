@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DockViewMode
 import com.example.model.FileNode
 import com.example.model.PickerConfig
+import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.CompressArchiveDialog
 import com.example.ui.components.CreateAndImportSheet
 import com.example.ui.components.CreateFolderDialog
@@ -59,6 +60,7 @@ import com.example.ui.components.FloatingBottomDock
 import com.example.ui.components.FloatingClipboardTray
 import com.example.ui.components.FolioTopHeader
 import com.example.ui.components.NodeActionBottomSheet
+import com.example.ui.components.RecentFilesSheet
 import com.example.ui.components.RenameNodeDialog
 import com.example.ui.components.StorageAnalyzerSheet
 import com.example.ui.components.TrashBottomSheet
@@ -402,6 +404,7 @@ fun FolioApp(
                                 onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
                                 onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
                                 onOpenStorageAnalyzer = { viewModel.openStorageAnalyzer() },
+                                onOpenRecentFiles = { viewModel.openRecentFilesSheet() },
                                 onOpenTrash = { viewModel.openTrashSheet() },
                                 onMountDeviceFolder = { mountTreeLauncher.launch(null) },
                                 onUnmountFolder = { viewModel.unmountFolder(it) },
@@ -464,6 +467,7 @@ fun FolioApp(
                                 onDragSelectFile = { nodeId -> viewModel.addSelection(nodeId) },
                                 onFileMoreClick = { file -> contextMenuNode = file },
                                 onOpenCreateSheet = { viewModel.setShowCreateSheet(true) },
+                                onOpenRecentFiles = { viewModel.openRecentFilesSheet() },
                                 onScrolledChanged = { isHeaderScrolled = it },
                                 modifier = Modifier
                                     .weight(1f)
@@ -502,6 +506,7 @@ fun FolioApp(
                                         onToggleExpand = { viewModel.toggleTreeNodeExpand(it) },
                                         onToggleShowHidden = { viewModel.toggleShowHiddenFiles() },
                                         onOpenStorageAnalyzer = { viewModel.openStorageAnalyzer() },
+                                        onOpenRecentFiles = { viewModel.openRecentFilesSheet() },
                                         onOpenTrash = { viewModel.openTrashSheet() },
                                         onMountDeviceFolder = { mountTreeLauncher.launch(null) },
                                         onUnmountFolder = { viewModel.unmountFolder(it) },
@@ -560,6 +565,7 @@ fun FolioApp(
                                         onDragSelectFile = { nodeId -> viewModel.addSelection(nodeId) },
                                         onFileMoreClick = { file -> contextMenuNode = file },
                                         onOpenCreateSheet = { viewModel.setShowCreateSheet(true) },
+                                        onOpenRecentFiles = { viewModel.openRecentFilesSheet() },
                                         onScrolledChanged = { isHeaderScrolled = it }
                                     )
                                 }
@@ -586,6 +592,7 @@ fun FolioApp(
                     activeMode = state.dockViewMode,
                     searchActive = state.searchActive,
                     selectedCount = state.selectedNodeIds.size,
+                    totalSelectableCount = if (state.files.isNotEmpty()) state.files.size else state.subfolders.size,
                     isPickerMode = state.pickerConfig.isPickerMode,
                     isDualPane = isDualPane,
                     onSelectMode = { viewModel.setDockViewMode(it) },
@@ -593,6 +600,11 @@ fun FolioApp(
                     onToggleSearch = { viewModel.toggleSearchActive() },
                     onOpenCreate = { viewModel.setShowCreateSheet(true) },
                     onClearSelection = { viewModel.clearSelection() },
+                    onSelectAll = { viewModel.selectAllVisible() },
+                    onInvertSelection = { viewModel.invertSelection() },
+                    onBatchRenameSelected = {
+                        viewModel.openBatchRenameDialog(viewModel.getSelectedNodes())
+                    },
                     onShareSelected = {
                         val selected = viewModel.getSelectedNodes()
                         onShareNodes(selected)
@@ -744,7 +756,28 @@ fun FolioApp(
                     viewModel.closeStorageAnalyzer()
                     viewModel.openExternalPreview(node)
                 },
-                onTrashNode = { node -> viewModel.trashNodeFromAnalyzer(node) }
+                onTrashNode = { node -> viewModel.trashNodeFromAnalyzer(node) },
+                onOpenFolder = { folder -> viewModel.openFolderFromAnalyzer(folder) },
+                onCleanEmptyFolders = { emptyList -> viewModel.cleanEmptyFoldersFromAnalyzer(emptyList) }
+            )
+        }
+
+        // Global New / Recent Files Discovery Bottom Sheet
+        if (state.showRecentFilesSheet) {
+            RecentFilesSheet(
+                files = state.recentDiscoveredFiles,
+                selectedWindow = state.recentFilesWindow,
+                isScanning = state.isScanningRecentFiles,
+                onDismiss = { viewModel.closeRecentFilesSheet() },
+                onSelectWindow = { window -> viewModel.setRecentFilesWindow(window) },
+                onRefresh = { viewModel.scanRecentFiles() },
+                onPreviewNode = { node ->
+                    viewModel.closeRecentFilesSheet()
+                    viewModel.openExternalPreview(node)
+                },
+                onLocateFolder = { node ->
+                    viewModel.locateFileFolder(node)
+                }
             )
         }
 
@@ -803,6 +836,15 @@ fun FolioApp(
                 node = target,
                 onDismiss = { viewModel.closeRenameDialog() },
                 onConfirm = { newName -> viewModel.confirmRename(newName) }
+            )
+        }
+
+        // Batch Rename Dialog (Multi-Select)
+        if (state.batchRenameTargets.isNotEmpty()) {
+            BatchRenameDialog(
+                targets = state.batchRenameTargets,
+                onDismiss = { viewModel.closeBatchRenameDialog() },
+                onConfirm = { pairs -> viewModel.confirmBatchRename(pairs) }
             )
         }
 

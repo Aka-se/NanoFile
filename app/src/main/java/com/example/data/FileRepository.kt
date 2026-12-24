@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -20,8 +21,10 @@ import com.example.model.FileDetailsMeta
 import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.FolderPeekItem
+import com.example.model.FolderSpaceStat
 import com.example.model.FolderSummary
 import com.example.model.MountedFolder
+import com.example.model.RecentTimeWindow
 import com.example.model.SearchScope
 import com.example.model.StorageAnalysisResult
 import com.example.model.StorageShortcut
@@ -906,6 +909,29 @@ class FileRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Reads up to 4 MB of an HTML / XHTML / MHTML document with automatic UTF-8 / GB18030 / MHTML decoding.
+     */
+    suspend fun readHtmlContent(node: FileNode): String = withContext(Dispatchers.IO) {
+        try {
+            val maxBytes = 4 * 1024 * 1024
+            openNodeInputStream(node)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                var total = 0
+                while (total < maxBytes) {
+                    val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    total += read
+                }
+                HtmlContentLoader.decodeHtmlBytes(out.toByteArray(), node.name)
+            } ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     suspend fun saveTextContent(node: FileNode, newText: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val res = if (node.localPath != null) {
@@ -985,6 +1011,18 @@ class FileRepository(private val context: Context) {
                     tableRowCount = rows.size,
                     tableColumnCount = rows.maxOfOrNull { it.size } ?: 0
                 )
+            }
+            FileCategory.ARCHIVE -> {
+                if (FileFormatting.isApkFile(node.name, node.mimeType)) {
+                    val apk = EpubAndApkParser.inspectApk(context, node.localPath, node.contentUri)
+                    FileDetailsMeta(
+                        apkAppName = apk?.appName,
+                        apkPackageName = apk?.packageName,
+                        apkVersionName = apk?.let { "${it.versionName} (${it.versionCode})" }
+                    )
+                } else {
+                    FileDetailsMeta()
+                }
             }
             else -> FileDetailsMeta()
         }
@@ -1100,6 +1138,11 @@ class FileRepository(private val context: Context) {
         val fileLength = if (isDir) 0L else file.length()
         val snippet = when {
             isDir -> null
+            cat == FileCategory.WEB -> when {
+                includeSnippets -> getCachedHtmlSnippet(file)
+                useCacheOnly -> snippetCache["html:$absPath:$lastMod:$fileLength"]
+                else -> null
+            }
             cat == FileCategory.TEXT -> when {
                 includeSnippets -> getCachedTextSnippet(file)
                 useCacheOnly -> snippetCache["$absPath:$lastMod:$fileLength:220"]
@@ -1269,6 +1312,7 @@ class FileRepository(private val context: Context) {
     private fun buildLocalPeekItem(file: File): FolderPeekItem {
         val cat = FileFormatting.categorizeFile(file.name, FileFormatting.guessMimeType(file.name))
         val snippet: String? = when (cat) {
+            FileCategory.WEB -> getCachedHtmlSnippet(file).take(120).ifBlank { null }
             FileCategory.TEXT -> formatCompactTextPeek(file.name, getCachedTextSnippet(file, 160))
             FileCategory.OFFICE -> getCachedOfficeSnippet(file).take(120).ifBlank { null }
             FileCategory.TABLE -> {
@@ -1384,7 +1428,12 @@ class FileRepository(private val context: Context) {
         val mime = if (isDir) "vnd.android.document/directory" else (doc.type ?: FileFormatting.guessMimeType(name))
         val cat = if (isDir) FileCategory.ALL else FileFormatting.categorizeFile(name, mime)
         val summary = if (isDir && includeSummary) buildSafFolderSummary(doc) else null
-        val snippet = if (!isDir && cat == FileCategory.TEXT) readShortSafSnippet(doc.uri) else null
+        val snippet = when {
+            isDir -> null
+            cat == FileCategory.WEB -> HtmlContentLoader.extractReadableSnippet(readShortSafSnippet(doc.uri, 2048), 160).ifBlank { null }
+            cat == FileCategory.TEXT -> readShortSafSnippet(doc.uri)
+            else -> null
+        }
         val tableRows = if (!isDir && cat == FileCategory.TABLE) readShortSafTablePreview(doc.uri, name) else null
 
         val parentDoc = doc.parentFile
@@ -1542,6 +1591,23 @@ class FileRepository(private val context: Context) {
             return "内部存储 / ${rel.replace("/", " / ")}"
         }
         return canonical
+    }
+
+    private fun getCachedHtmlSnippet(file: File): String {
+        val key = "html:${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        snippetCache[key]?.let { return it }
+        val text = try {
+            val buf = ByteArray(16384)
+            val count = file.inputStream().use { it.read(buf) }
+            if (count > 0) {
+                val decoded = HtmlContentLoader.decodeHtmlBytes(buf.copyOf(count), file.name)
+                HtmlContentLoader.extractReadableSnippet(decoded, 160)
+            } else ""
+        } catch (_: Exception) {
+            ""
+        }
+        snippetCache[key] = text
+        return text
     }
 
     private fun getCachedTextSnippet(file: File, maxChars: Int = 220): String {
@@ -1944,24 +2010,73 @@ class FileRepository(private val context: Context) {
         val allFiles = ArrayList<File>(512)
         val visited = HashSet<String>()
         val maxFilesToScan = 6000
+        val folderTotals = HashMap<File, Pair<Long, Int>>()
+        val candidateEmptyDirs = ArrayList<File>()
+        val rootCanons = roots.mapNotNull { runCatching { it.canonicalPath }.getOrNull() }.toSet()
 
-        fun scanDir(dir: File, depth: Int) {
-            if (depth > 6 || allFiles.size >= maxFilesToScan) return
-            val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return
-            if (!visited.add(canon)) return
-            val list = dir.listFiles() ?: return
+        // Returns (totalBytes, totalFileCount, containsAnyEntryEvenHidden)
+        fun scanDir(dir: File, depth: Int): Triple<Long, Int, Boolean> {
+            if (depth > 6 || allFiles.size >= maxFilesToScan) return Triple(0L, 0, true)
+            val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return Triple(0L, 0, true)
+            if (!visited.add(canon)) return Triple(0L, 0, true)
+            val list = dir.listFiles() ?: return Triple(0L, 0, true)
+            if (list.isEmpty()) {
+                if (depth >= 1 && canon !in rootCanons && candidateEmptyDirs.size < 80) {
+                    candidateEmptyDirs.add(dir)
+                }
+                return Triple(0L, 0, false)
+            }
+            var dirBytes = 0L
+            var dirFileCount = 0
+            var hasNonEmptyChild = false
             for (f in list) {
-                if (allFiles.size >= maxFilesToScan) break
                 val name = f.name
-                if (name.startsWith(".") || name == "Android") continue
+                if (name.startsWith(".") || name == "Android") {
+                    hasNonEmptyChild = true
+                    continue
+                }
                 if (f.isDirectory) {
-                    scanDir(f, depth + 1)
+                    val (subBytes, subCount, subHasContent) = scanDir(f, depth + 1)
+                    dirBytes += subBytes
+                    dirFileCount += subCount
+                    if (subHasContent) hasNonEmptyChild = true
                 } else if (f.isFile) {
-                    allFiles.add(f)
+                    hasNonEmptyChild = true
+                    val len = f.length()
+                    dirBytes += len
+                    dirFileCount++
+                    if (allFiles.size < maxFilesToScan) {
+                        allFiles.add(f)
+                    }
                 }
             }
+            if (depth in 1..2 && dirBytes > 0L) {
+                folderTotals[dir] = dirBytes to dirFileCount
+            }
+            if (depth >= 1 && !hasNonEmptyChild && list.all { it.isDirectory } && canon !in rootCanons && candidateEmptyDirs.size < 80) {
+                // Only add strictly empty folders here; parent folders with empty subfolders can be cleaned after children
+                if (list.isEmpty()) candidateEmptyDirs.add(dir)
+            }
+            return Triple(dirBytes, dirFileCount, hasNonEmptyChild)
         }
         roots.forEach { scanDir(it, 0) }
+
+        val folderRanking = folderTotals.entries
+            .sortedByDescending { it.value.first }
+            .take(30)
+            .map { (dir, stats) ->
+                FolderSpaceStat(
+                    node = fileToNode(dir, includeSummary = false, includeSnippets = false, useCacheOnly = true),
+                    totalBytes = stats.first,
+                    fileCount = stats.second
+                )
+            }
+
+        val emptyFolders = candidateEmptyDirs
+            .filter { dir -> dir.isDirectory && (dir.listFiles()?.isEmpty() == true) }
+            .sortedByDescending { it.absolutePath.length }
+            .take(60)
+            .map { fileToNode(it, includeSummary = false, includeSnippets = false, useCacheOnly = true) }
 
         val tenMb = 10L * 1024L * 1024L
         val largeFiles = allFiles
@@ -2021,8 +2136,37 @@ class FileRepository(private val context: Context) {
             duplicateGroups = duplicateGroups.sortedByDescending { it.sizeBytes * (it.files.size - 1) },
             apkFiles = apkFiles,
             recentDownloads = recentDownloads,
+            folderRanking = folderRanking,
+            emptyFolders = emptyFolders,
             scannedFilesCount = allFiles.size
         )
+    }
+
+    /**
+     * Safely deletes strictly empty directories after re-verifying each directory is still empty
+     * and never deleting storage roots, hidden dot-directories, or system Android directories.
+     */
+    suspend fun cleanEmptyFolders(folders: List<FileNode>): Int = withContext(Dispatchers.IO) {
+        val protectedPaths = setOf(wsCanonicalPath, devCanonicalPath)
+        var removed = 0
+        val sorted = folders
+            .mapNotNull { it.localPath?.let(::File) }
+            .sortedByDescending { it.absolutePath.length }
+        for (dir in sorted) {
+            val canon = runCatching { dir.canonicalPath }.getOrNull() ?: continue
+            if (canon in protectedPaths) continue
+            if (dir.name.startsWith(".") || dir.name == "Android") continue
+            if (!dir.exists() || !dir.isDirectory) continue
+            val children = dir.listFiles() ?: continue
+            if (children.isEmpty() && dir.delete()) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            dirListingCache.clear()
+            summaryCache.clear()
+        }
+        removed
     }
 
     private fun computeQuickFileFingerprint(file: File): String? {
@@ -2045,6 +2189,133 @@ class FileRepository(private val context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Global newly-appeared / recently-modified files discovery across the phone & workspace.
+     * Combines a parameterized MediaStore.Files query (instant across deep directories) with
+     * a direct filesystem scan (catches brand-new HTML/doc downloads before MediaScanner indexes them).
+     */
+    suspend fun scanRecentFiles(
+        window: RecentTimeWindow,
+        mountedFolders: List<MountedFolder>
+    ): List<FileNode> = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val cutoffMs = nowMs - window.durationMs
+        val seenPaths = HashSet<String>(256)
+        val collected = ArrayList<FileNode>(120)
+
+        // 1. Parameterized MediaStore.Files query (instant even for deeply nested app download dirs)
+        if (hasAllFilesAccess()) {
+            val cutoffSec = (cutoffMs / 1000L).toString()
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns.DATA,
+                MediaStore.Files.FileColumns.DATE_MODIFIED,
+                MediaStore.Files.FileColumns.SIZE
+            )
+            val selection = "${MediaStore.Files.FileColumns.DATE_MODIFIED} >= ? AND ${MediaStore.Files.FileColumns.SIZE} > 0"
+            val selectionArgs = arrayOf(cutoffSec)
+            runCatching {
+                context.contentResolver.query(
+                    MediaStore.Files.getContentUri("external"),
+                    projection,
+                    selection,
+                    selectionArgs,
+                    "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val dataCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                    var rows = 0
+                    while (cursor.moveToNext() && rows < 400) {
+                        rows++
+                        if (dataCol < 0) continue
+                        val path = cursor.getString(dataCol) ?: continue
+                        val file = File(path)
+                        if (!file.isFile || !file.canRead()) continue
+                        if (file.name.startsWith(".") || path.contains("/.folio_trash/") || path.contains("/Android/data/") || path.contains("/Android/obb/")) continue
+                        val canon = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                        if (seenPaths.add(canon)) {
+                            collected.add(fileToNode(file, includeSummary = false, includeSnippets = false, useCacheOnly = true))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Direct filesystem scan so brand-new HTML / downloaded / saved files show up immediately
+        val visitedDirs = HashSet<String>()
+        var scannedCounter = 0
+        val maxScan = 8000
+
+        fun scanDirForRecent(dir: File, depth: Int, maxDepth: Int) {
+            if (depth > maxDepth || scannedCounter >= maxScan) return
+            val canonDir = runCatching { dir.canonicalPath }.getOrNull() ?: return
+            if (!visitedDirs.add(canonDir)) return
+            val children = dir.listFiles() ?: return
+            for (f in children) {
+                if (scannedCounter >= maxScan) break
+                val name = f.name
+                if (name.startsWith(".")) continue
+                if (f.isDirectory) {
+                    if (name == "Android") {
+                        // Still peek into Android/media (where WeChat/WhatsApp/Telegram often drop new files!)
+                        val mediaDir = File(f, "media")
+                        if (mediaDir.exists() && mediaDir.isDirectory) {
+                            scanDirForRecent(mediaDir, depth + 1, maxDepth)
+                        }
+                        continue
+                    }
+                    scanDirForRecent(f, depth + 1, maxDepth)
+                } else if (f.isFile) {
+                    scannedCounter++
+                    if (f.lastModified() >= cutoffMs && f.length() > 0L) {
+                        val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                        if (seenPaths.add(canon)) {
+                            collected.add(fileToNode(f, includeSummary = false, includeSnippets = false, useCacheOnly = true))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hasAllFilesAccess() && deviceStorageRootFile.exists()) {
+            // Prioritize the highest-frequency landing folders first so even massive storages never miss new downloads
+            val priorityDirs = listOf("Download", "Documents", "Tencent", "WeiXin", "Browser", "Quark", "UC", "Pictures", "DCIM")
+            for (pName in priorityDirs) {
+                val pDir = File(deviceStorageRootFile, pName)
+                if (pDir.exists() && pDir.isDirectory) {
+                    scanDirForRecent(pDir, 0, 5)
+                }
+            }
+            scanDirForRecent(deviceStorageRootFile, 0, 4)
+        }
+        if (workspaceRootFile.exists()) {
+            scanDirForRecent(workspaceRootFile, 0, 5)
+        }
+
+        // 3. Also check mounted SAF folders (shallow depth 2)
+        for (mount in mountedFolders.take(4)) {
+            val rootDoc = DocumentFile.fromTreeUri(context, Uri.parse(mount.uriString)) ?: continue
+            fun scanSaf(doc: DocumentFile, depth: Int) {
+                if (depth > 2) return
+                for (child in doc.listFiles().take(80)) {
+                    val name = child.name ?: continue
+                    if (name.startsWith(".")) continue
+                    if (child.isDirectory) {
+                        scanSaf(child, depth + 1)
+                    } else if (child.lastModified() >= cutoffMs && child.length() > 0L) {
+                        val key = child.uri.toString()
+                        if (seenPaths.add(key)) {
+                            collected.add(documentToNode(child, includeSummary = false))
+                        }
+                    }
+                }
+            }
+            scanSaf(rootDoc, 0)
+        }
+
+        collected
+            .sortedByDescending { it.lastModified }
+            .take(150)
     }
 
     private fun queryUriSize(uri: Uri): Long {

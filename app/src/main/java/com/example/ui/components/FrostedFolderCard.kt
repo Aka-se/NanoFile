@@ -711,14 +711,35 @@ fun PeekMiniCard(
                 }
             }
             FileCategory.ARCHIVE -> {
+                val isApk = FileFormatting.isApkFile(item.name)
                 MiniDocSheetPlaceholder(
-                    badge = ext.ifBlank { "ZIP" }.take(4),
-                    badgeColor = Color(0xFFB56E18),
-                    badgeBg = Color(0xFFFFF3E0),
+                    badge = if (isApk) "APK" else ext.ifBlank { "ZIP" }.take(4),
+                    badgeColor = if (isApk) Color(0xFF1F7A46) else Color(0xFFB56E18),
+                    badgeBg = if (isApk) Color(0xFFEBF7EE) else Color(0xFFFFF3E0),
                     fileName = shortName,
                     snippet = item.snippet ?: if (item.sizeBytes > 0L) FileFormatting.formatSize(item.sizeBytes) else null,
-                    topAccent = Color(0xFFD98B26),
-                    isArchive = true
+                    topAccent = if (isApk) Color(0xFF289658) else Color(0xFFD98B26),
+                    isArchive = !isApk
+                )
+            }
+            FileCategory.EBOOK -> {
+                MiniDocSheetPlaceholder(
+                    badge = "EPUB",
+                    badgeColor = Color(0xFF9A5B13),
+                    badgeBg = Color(0xFFFFF4E5),
+                    fileName = shortName,
+                    snippet = item.snippet ?: "电子书",
+                    topAccent = Color(0xFFBA731E)
+                )
+            }
+            FileCategory.WEB -> {
+                MiniDocSheetPlaceholder(
+                    badge = ext.ifBlank { "HTML" }.take(4),
+                    badgeColor = Color(0xFF0E7A78),
+                    badgeBg = Color(0xFFE7F6F5),
+                    fileName = shortName,
+                    snippet = item.snippet,
+                    topAccent = Color(0xFF0E7A78)
                 )
             }
             FileCategory.TEXT -> {

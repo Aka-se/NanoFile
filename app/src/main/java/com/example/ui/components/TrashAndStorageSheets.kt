@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderDelete
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Storage
@@ -228,12 +230,16 @@ fun StorageAnalyzerSheet(
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onPreviewNode: (FileNode) -> Unit,
-    onTrashNode: (FileNode) -> Unit
+    onTrashNode: (FileNode) -> Unit,
+    onOpenFolder: (FileNode) -> Unit = {},
+    onCleanEmptyFolders: (List<FileNode>) -> Unit = {}
 ) {
     val folioColors = LocalFolioColors.current
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf(
+        "目录占用" to Icons.Rounded.FolderOpen,
         "大文件" to Icons.Rounded.Storage,
+        "空文件夹" to Icons.Rounded.FolderDelete,
         "重复文件" to Icons.Rounded.FileCopy,
         "安装包" to Icons.Rounded.Android,
         "近期下载" to Icons.Rounded.Download
@@ -301,9 +307,11 @@ fun StorageAnalyzerSheet(
                 tabs.forEachIndexed { idx, (label, icon) ->
                     val selected = selectedTab == idx
                     val count = when (idx) {
-                        0 -> analysis?.largeFiles?.size ?: 0
-                        1 -> analysis?.duplicateGroups?.size ?: 0
-                        2 -> analysis?.apkFiles?.size ?: 0
+                        0 -> analysis?.folderRanking?.size ?: 0
+                        1 -> analysis?.largeFiles?.size ?: 0
+                        2 -> analysis?.emptyFolders?.size ?: 0
+                        3 -> analysis?.duplicateGroups?.size ?: 0
+                        4 -> analysis?.apkFiles?.size ?: 0
                         else -> analysis?.recentDownloads?.size ?: 0
                     }
                     Surface(
@@ -365,6 +373,88 @@ fun StorageAnalyzerSheet(
                 ) {
                     when (selectedTab) {
                         0 -> {
+                            if (analysis.folderRanking.isEmpty()) {
+                                item { EmptyAnalysisHint("暂无可统计的目录占用数据") }
+                            } else {
+                                val maxFolderBytes = analysis.folderRanking.firstOrNull()?.totalBytes?.coerceAtLeast(1L) ?: 1L
+                                items(analysis.folderRanking, key = { "fstat_${it.node.id}" }) { stat ->
+                                    val share = (stat.totalBytes.toFloat() / maxFolderBytes.toFloat()).coerceIn(0.03f, 1f)
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(0.75.dp, folioColors.hairline),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onOpenFolder(stat.node) }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Folder,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Text(
+                                                        text = stat.node.name,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 13.5.sp
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = FileFormatting.formatSize(stat.totalBytes),
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(folioColors.surfaceSubtle)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(share)
+                                                        .height(4.dp)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.82f))
+                                                )
+                                            }
+                                            Text(
+                                                text = "${stat.fileCount} 个文件 · ${stat.node.relativePath.ifBlank { stat.node.name }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = folioColors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        1 -> {
                             if (analysis.largeFiles.isEmpty()) {
                                 item { EmptyAnalysisHint("未发现 10 MB 以上的大文件") }
                             } else {
@@ -373,7 +463,50 @@ fun StorageAnalyzerSheet(
                                 }
                             }
                         }
-                        1 -> {
+                        2 -> {
+                            if (analysis.emptyFolders.isEmpty()) {
+                                item { EmptyAnalysisHint("非常整洁，未发现残留空文件夹") }
+                            } else {
+                                item(key = "clean_all_empty_bar") {
+                                    Surface(
+                                        onClick = { onCleanEmptyFolders(analysis.emptyFolders) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFFFFF5F4),
+                                        border = BorderStroke(0.8.dp, Color(0xFFEBC3BE)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("clean_all_empty_folders_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "共检测到 ${analysis.emptyFolders.size} 个空文件夹",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color(0xFFC23B2B)
+                                            )
+                                            Text(
+                                                text = "一键全部清理",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = FolioDangerRed
+                                            )
+                                        }
+                                    }
+                                }
+                                items(analysis.emptyFolders, key = { "emp_${it.id}" }) { folder ->
+                                    AnalyzerFileRow(
+                                        node = folder,
+                                        onPreview = { onOpenFolder(folder) },
+                                        onTrash = { onCleanEmptyFolders(listOf(folder)) }
+                                    )
+                                }
+                            }
+                        }
+                        3 -> {
                             if (analysis.duplicateGroups.isEmpty()) {
                                 item { EmptyAnalysisHint("太棒了！未检测到重复文件") }
                             } else {
@@ -402,7 +535,7 @@ fun StorageAnalyzerSheet(
                                 }
                             }
                         }
-                        2 -> {
+                        4 -> {
                             if (analysis.apkFiles.isEmpty()) {
                                 item { EmptyAnalysisHint("未发现残留的 APK 安装包") }
                             } else {

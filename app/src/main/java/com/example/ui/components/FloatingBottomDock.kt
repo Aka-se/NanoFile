@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,10 +30,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +70,7 @@ fun FloatingBottomDock(
     activeMode: DockViewMode,
     searchActive: Boolean,
     selectedCount: Int,
+    totalSelectableCount: Int = 0,
     isPickerMode: Boolean,
     isDualPane: Boolean = false,
     onSelectMode: (DockViewMode) -> Unit,
@@ -72,6 +78,9 @@ fun FloatingBottomDock(
     onToggleSearch: () -> Unit,
     onOpenCreate: () -> Unit,
     onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit = {},
+    onInvertSelection: () -> Unit = {},
+    onBatchRenameSelected: () -> Unit = {},
     onShareSelected: () -> Unit,
     onCompressSelected: () -> Unit = {},
     onMoveSelected: () -> Unit,
@@ -96,8 +105,12 @@ fun FloatingBottomDock(
             if (multiSelecting) {
                 MultiSelectFloatingBar(
                     selectedCount = selectedCount,
+                    allSelected = totalSelectableCount > 0 && selectedCount >= totalSelectableCount,
                     isPickerMode = isPickerMode,
                     onClearSelection = onClearSelection,
+                    onSelectAll = onSelectAll,
+                    onInvertSelection = onInvertSelection,
+                    onBatchRenameSelected = onBatchRenameSelected,
                     onShareSelected = onShareSelected,
                     onCompressSelected = onCompressSelected,
                     onMoveSelected = onMoveSelected,
@@ -277,8 +290,12 @@ private fun DockSegmentItem(
 @Composable
 private fun MultiSelectFloatingBar(
     selectedCount: Int,
+    allSelected: Boolean,
     isPickerMode: Boolean,
     onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onInvertSelection: () -> Unit,
+    onBatchRenameSelected: () -> Unit,
     onShareSelected: () -> Unit,
     onCompressSelected: () -> Unit,
     onMoveSelected: () -> Unit,
@@ -294,7 +311,9 @@ private fun MultiSelectFloatingBar(
         border = BorderStroke(1.dp, folioColors.hairlineStrong)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onClearSelection) {
@@ -310,9 +329,33 @@ private fun MultiSelectFloatingBar(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.width(4.dp))
+
+            IconButton(
+                onClick = if (allSelected) onClearSelection else onSelectAll,
+                modifier = Modifier.testTag("multi_select_all_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SelectAll,
+                    contentDescription = if (allSelected) "取消全选" else "全选当前目录",
+                    tint = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onInvertSelection,
+                modifier = Modifier.testTag("multi_invert_select_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = "反选",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
 
             if (isPickerMode) {
+                Spacer(modifier = Modifier.width(4.dp))
                 Surface(
                     onClick = onConfirmPickerSelection,
                     shape = RoundedCornerShape(22.dp),
@@ -340,6 +383,9 @@ private fun MultiSelectFloatingBar(
                     }
                 }
             } else {
+                IconButton(onClick = onBatchRenameSelected, modifier = Modifier.testTag("multi_batch_rename_button")) {
+                    Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = "批量重命名", modifier = Modifier.size(19.dp))
+                }
                 IconButton(onClick = onCompressSelected, modifier = Modifier.testTag("multi_compress_button")) {
                     Icon(Icons.Rounded.FolderZip, contentDescription = "压缩为 ZIP", modifier = Modifier.size(19.dp))
                 }

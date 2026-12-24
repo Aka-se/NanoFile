@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,17 +105,24 @@ import com.example.model.FileCategory
 import com.example.model.FileFormatting
 import com.example.model.FileNode
 import com.example.model.PickerConfig
+import com.example.ui.components.ApkFilePreview
 import com.example.ui.components.CadFilePreview
+import com.example.ui.components.DocumentSearchBar
+import com.example.ui.components.EpubBookPreview
 import com.example.ui.components.FolioDropdownDivider
 import com.example.ui.components.FolioDropdownItem
 import com.example.ui.components.FolioDropdownMenu
+import com.example.ui.components.HighlightedCodeViewer
+import com.example.ui.components.HtmlFilePreview
 import com.example.ui.components.JsonTreePreview
 import com.example.ui.components.MarkdownDocumentView
 import com.example.ui.components.MediaFilePreview
 import com.example.ui.components.OfficeFilePreview
+import com.example.ui.components.SvgFilePreview
 import com.example.ui.components.VerticalPageScrubber
 import com.example.ui.components.ZipArchivePreview
 import com.example.ui.components.extractMarkdownHeadings
+import com.example.ui.components.findLineMatches
 import com.example.ui.theme.FolioMonoFamily
 import com.example.ui.theme.FolioTableSoft
 import com.example.ui.theme.FolioTableTint
@@ -298,8 +306,18 @@ fun FilePreviewOverlay(
             ) { pageIdx ->
                 val node = files[pageIdx]
                 when (node.category) {
-                    FileCategory.IMAGE -> ImageFilePreview(file = node)
+                    FileCategory.IMAGE -> {
+                        if (FileFormatting.isSvgFile(node.name, node.mimeType)) {
+                            SvgFilePreview(file = node, repository = repository)
+                        } else {
+                            ImageFilePreview(file = node)
+                        }
+                    }
                     FileCategory.PDF -> PdfFilePreview(file = node)
+                    FileCategory.EBOOK -> EpubBookPreview(
+                        file = node,
+                        onOpenExternal = { onOpenWithExternal(node) }
+                    )
                     FileCategory.OFFICE -> OfficeFilePreview(
                         file = node,
                         repository = repository,
@@ -311,16 +329,33 @@ fun FilePreviewOverlay(
                         onOpenExternal = { onOpenWithExternal(node) }
                     )
                     FileCategory.TABLE -> TableFilePreview(file = node, repository = repository)
-                    FileCategory.ARCHIVE -> ZipArchivePreview(
-                        file = node,
-                        repository = repository,
-                        onExtractArchive = onExtractArchive,
-                        onPreviewInnerFile = { innerNode -> nestedArchiveEntryNode = innerNode }
-                    )
+                    FileCategory.ARCHIVE -> {
+                        if (FileFormatting.isApkFile(node.name, node.mimeType)) {
+                            ApkFilePreview(
+                                file = node,
+                                repository = repository,
+                                onOpenExternal = { onOpenWithExternal(node) },
+                                onExtractArchive = onExtractArchive,
+                                onPreviewInnerFile = { innerNode -> nestedArchiveEntryNode = innerNode }
+                            )
+                        } else {
+                            ZipArchivePreview(
+                                file = node,
+                                repository = repository,
+                                onExtractArchive = onExtractArchive,
+                                onPreviewInnerFile = { innerNode -> nestedArchiveEntryNode = innerNode }
+                            )
+                        }
+                    }
                     FileCategory.MEDIA -> MediaFilePreview(
                         file = node,
                         repository = repository,
                         isActivePage = pagerState.currentPage == pageIdx
+                    )
+                    FileCategory.WEB -> HtmlFilePreview(
+                        file = node,
+                        repository = repository,
+                        onSave = { updated -> onSaveText(node, updated) }
                     )
                     FileCategory.TEXT -> TextFilePreview(
                         file = node,
@@ -849,11 +884,15 @@ private fun TextFilePreview(
     val coroutineScope = rememberCoroutineScope()
     val isJsonFile = file.extension == "json"
     val isMarkdownFile = file.extension in setOf("md", "markdown")
+    val isCodeLike = remember(file.name) { FileFormatting.isCodeFile(file.name) }
     var textContent by remember(file.id) { mutableStateOf<String?>(null) }
     var showFormattedView by remember(file.id) { mutableStateOf(isMarkdownFile || isJsonFile) }
     var isEditing by remember(file.id) { mutableStateOf(false) }
     var draftText by remember(file.id) { mutableStateOf("") }
     var tocExpanded by remember(file.id) { mutableStateOf(false) }
+    var searchOpen by remember(file.id) { mutableStateOf(false) }
+    var searchQuery by remember(file.id) { mutableStateOf("") }
+    var activeMatchIdx by remember(file.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(file.id) {
         val loaded = repository.readTextContent(file)
@@ -872,6 +911,8 @@ private fun TextFilePreview(
     val headings = remember(loaded) { extractMarkdownHeadings(loaded) }
     val markdownScrollState = rememberScrollState()
     val headingOffsets = remember(file.id, loaded) { mutableMapOf<Int, Float>() }
+    val textLines = remember(loaded) { loaded.lines() }
+    val searchMatches = remember(textLines, searchQuery) { findLineMatches(textLines, searchQuery) }
 
     Column(
         modifier = Modifier
@@ -886,7 +927,7 @@ private fun TextFilePreview(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Crisp Format Window Switcher: 结构视图/排版格式 vs 纯文本源码
+            // Crisp Format Window Switcher: 结构视图/排版格式 vs 纯文本/高亮源码
             if (!isEditing) {
                 Row(
                     modifier = Modifier
@@ -902,7 +943,11 @@ private fun TextFilePreview(
                         onClick = { showFormattedView = true }
                     )
                     FormatTabPill(
-                        label = if (isJsonFile) "源码" else "纯文本",
+                        label = when {
+                            isJsonFile -> "源码"
+                            isCodeLike -> "代码高亮"
+                            else -> "纯文本"
+                        },
                         selected = !showFormattedView,
                         onClick = { showFormattedView = false }
                     )
@@ -939,8 +984,27 @@ private fun TextFilePreview(
             } else {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    IconButton(
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (searchOpen) {
+                                showFormattedView = false
+                            } else {
+                                searchQuery = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("text_search_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "文内查找",
+                            tint = if (searchOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
                     if (showFormattedView && !isJsonFile && headings.size >= 2) {
                         Box {
                             TextButton(
@@ -997,6 +1061,33 @@ private fun TextFilePreview(
             }
         }
 
+        if (!isEditing && searchOpen) {
+            DocumentSearchBar(
+                query = searchQuery,
+                onQueryChange = {
+                    searchQuery = it
+                    activeMatchIdx = 0
+                },
+                matchCount = searchMatches.size,
+                activeMatchIndex = activeMatchIdx.coerceIn(0, (searchMatches.size - 1).coerceAtLeast(0)),
+                onPrevMatch = {
+                    if (searchMatches.isNotEmpty()) {
+                        activeMatchIdx = if (activeMatchIdx <= 0) searchMatches.lastIndex else activeMatchIdx - 1
+                    }
+                },
+                onNextMatch = {
+                    if (searchMatches.isNotEmpty()) {
+                        activeMatchIdx = (activeMatchIdx + 1) % searchMatches.size
+                    }
+                },
+                onClose = {
+                    searchOpen = false
+                    searchQuery = ""
+                },
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             shape = RoundedCornerShape(16.dp),
@@ -1036,20 +1127,15 @@ private fun TextFilePreview(
                     }
                 }
                 else -> {
-                    SelectionContainer {
-                        Text(
-                            text = loaded.ifBlank { "（空文档）" },
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = FolioMonoFamily,
-                                lineHeight = 23.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(18.dp)
-                        )
-                    }
+                    HighlightedCodeViewer(
+                        text = loaded,
+                        extension = file.extension,
+                        showLineNumbers = isCodeLike || searchOpen,
+                        enableSyntaxHighlight = isCodeLike,
+                        searchQuery = searchQuery,
+                        matches = searchMatches,
+                        activeMatchIndex = activeMatchIdx
+                    )
                 }
             }
         }
